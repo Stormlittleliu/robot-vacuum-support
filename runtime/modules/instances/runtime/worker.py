@@ -412,6 +412,7 @@ class SessionProcess:
                                 requires_configuration=bool(
                                     payload.get("requires_configuration", False)
                                 ),
+                                recoverable=bool(payload.get("recoverable", False)),
                                 http_status=payload.get("http_status"),
                             )
                         except Exception:  # noqa: BLE001 - very old artifact
@@ -739,6 +740,7 @@ def main() -> int:
                     "error": safe_error_message(failure),
                     "retryable": failure.retryable,
                     "requires_configuration": failure.requires_configuration,
+                    "recoverable": failure.recoverable,
                     "code": failure.code,
                 }
                 if failure.http_status:

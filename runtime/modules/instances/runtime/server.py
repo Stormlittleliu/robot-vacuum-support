@@ -162,6 +162,15 @@ def _failure_requires_configuration(exc: BaseException) -> bool:
     except Exception:  # noqa: BLE001
         return False
 
+
+def _failure_recoverable(exc: BaseException) -> bool:
+    try:
+        from core.llm.errors import failure_recoverable
+
+        return failure_recoverable(exc)
+    except Exception:  # noqa: BLE001
+        return False
+
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 
 
@@ -1395,6 +1404,7 @@ def create_app(config) -> FastAPI:
                         "code": error_code,
                         "retryable": _failure_retryable(exc),
                         "requires_configuration": _failure_requires_configuration(exc),
+                        "recoverable": _failure_recoverable(exc),
                         "support": support_payload,
                         "retrieval": retrieval,
                     }

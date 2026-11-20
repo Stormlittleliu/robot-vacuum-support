@@ -182,6 +182,11 @@ class ToolView:
         self.enable_summarization = bool(getattr(base, "enable_summarization", False))
         self.summarization_trigger = getattr(base, "summarization_trigger", ("messages", 30))
         self.summarization_keep = getattr(base, "summarization_keep", ("messages", 12))
+        self.summarization_context_limit = getattr(base, "summarization_context_limit", None)
+        self.summarization_max_attempts = getattr(base, "summarization_max_attempts", None)
+        self.summarization_trim_tokens_to_summarize = getattr(
+            base, "summarization_trim_tokens_to_summarize", None
+        )
         self.tool_call_limit = getattr(base, "tool_call_limit", None)
         self.token_budget = getattr(base, "token_budget", None)
         self.pii_types = list(getattr(base, "pii_types", None) or [])

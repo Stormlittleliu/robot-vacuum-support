@@ -21,7 +21,6 @@ from langchain.agents.middleware import (
     ModelFallbackMiddleware,
     ModelRetryMiddleware,
     PIIMiddleware,
-    SummarizationMiddleware,
     TodoListMiddleware,
     ToolCallLimitMiddleware,
     ToolErrorMiddleware,
@@ -44,6 +43,7 @@ from modules.runtime.policy_meta import (
     PolicyDoc,
     policy_names,
 )
+from modules.runtime.summarization import SummarizationMiddleware
 
 # slot / 不变量 / 分层 / 中文说明都在 ``policy_meta``（纯数据，不 import langchain），
 # 这里只保留策略构建器与装配逻辑。
@@ -136,12 +136,49 @@ def _build_todo(scenario: Any, args: dict[str, Any]) -> Any:
     return TodoListMiddleware()
 
 
+def _context_size_from_json(value: Any) -> Any:
+    # JSON encodes a (unit, size) pair as an array. A trigger can also be a
+    # list of clauses, whose mappings and order must be preserved.
+    if not isinstance(value, list):
+        return value
+    if len(value) == 2 and isinstance(value[0], str):
+        return tuple(value)
+    return [_context_size_from_json(clause) for clause in value]
+
+
 @register_policy("summarization")
 def _build_summarization(scenario: Any, args: dict[str, Any]) -> Any:
+    model = args.get("model")
+    if model is None:
+        resolve = getattr(scenario, "resolve_execution", None)
+        execution = resolve() if callable(resolve) else None
+        model = getattr(execution, "model", None)
+    if model is None:
+        # 没有执行模型时不存在可压缩的 Agent 调用；显式覆盖必须得到明确错误，
+        # 而不是构造一个会在第一次调用时才失败的中间件。
+        raise ValueError("summarization 策略需要可用的 model")
     return SummarizationMiddleware(
-        model=args.get("model") or scenario.model,
-        trigger=scenario.summarization_trigger,
-        keep=scenario.summarization_keep,
+        model=model,
+        trigger=_context_size_from_json(
+            args.get("trigger", getattr(scenario, "summarization_trigger", None))
+        ),
+        keep=_context_size_from_json(
+            args.get("keep", getattr(scenario, "summarization_keep", None))
+        ),
+        context_limit=args.get(
+            "context_limit",
+            args.get(
+                "max_input_tokens",
+                getattr(scenario, "summarization_context_limit", None),
+            ),
+        ),
+        max_attempts=args.get(
+            "max_attempts", getattr(scenario, "summarization_max_attempts", None)
+        ),
+        trim_tokens_to_summarize=args.get(
+            "trim_tokens_to_summarize",
+            getattr(scenario, "summarization_trim_tokens_to_summarize", None),
+        ),
     )
 
 

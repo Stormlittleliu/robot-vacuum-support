@@ -24,7 +24,25 @@ def _build_deepseek_model():
     if not api_key:
         raise RuntimeError("缺少 DEEPSEEK_API_KEY，请在项目根目录 .env 中配置")
     timeout = float(rag_conf.get("request_timeout", 60))
-    base_url = rag_conf.get("chat_base_url", "https://api.deepseek.com")
+    # Public provider endpoint override for an explicitly configured
+    # protocol-compatible endpoint (local fixture, gateway, proxy).  The
+    # artifact default remains the value in runtime/config/rag.yml.
+    base_url = (
+        os.getenv("AH_CHAT_BASE_URL")
+        or rag_conf.get("chat_base_url", "https://api.deepseek.com")
+    )
+    capacity = os.getenv("AH_CHAT_MAX_INPUT_TOKENS") or rag_conf.get(
+        "chat_max_input_tokens"
+    )
+    try:
+        capacity_value = int(capacity) if capacity not in (None, "") else 0
+    except (TypeError, ValueError):
+        capacity_value = 0
+    model_kwargs: dict = {}
+    if capacity_value > 0:
+        # The capacity is read by the bounded SummarizationMiddleware; an
+        # explicit policy context_limit still wins over this profile.
+        model_kwargs["profile"] = {"max_input_tokens": capacity_value}
     with latency.span("model.load.chat", provider="deepseek", model=rag_conf["chat_model_name"]):
         model = ChatOpenAI(
             model=rag_conf["chat_model_name"],
@@ -33,6 +51,7 @@ def _build_deepseek_model():
             temperature=float(rag_conf.get("chat_temperature", 0)),
             # 构造时传入：事后赋值不会传导到已建好的 client
             request_timeout=timeout,
+            **model_kwargs,
         )
         if provider_transport.enabled():
             # Opt-in only.  LangChain/OpenAI already built the real default sync

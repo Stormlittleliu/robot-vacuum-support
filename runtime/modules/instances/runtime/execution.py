@@ -131,7 +131,15 @@ def _usage(budget: Any, trace_summary: dict | None = None) -> dict | None:
         return None
     summary = trace_summary or {}
     events = [item for item in summary.get("model_events") or [] if isinstance(item, dict)]
-    main_events = [item for item in events if item.get("node") != "tools"]
+    # Compaction calls are real provider calls but are not main-agent answer
+    # calls.  They stay in the trace with internal=true; exclude them from the
+    # main_agent layer so the same tokens are not reported as answer usage.
+    compaction_events = [item for item in events if item.get("internal")]
+    main_events = [
+        item
+        for item in events
+        if item.get("node") != "tools" and not item.get("internal")
+    ]
     tool_events = [item for item in events if item.get("node") == "tools"]
     if events:
         main_prompt = sum(int(item.get("prompt_tokens") or 0) for item in main_events)
@@ -151,9 +159,13 @@ def _usage(budget: Any, trace_summary: dict | None = None) -> dict | None:
         "total_tokens": main_total,
         "usage_status": "reported" if main_total is not None else "unavailable",
         "latency_ms": summary.get("latency_ms"),
-        "source": "trace_run_end_excluding_tool_model_calls",
+        "source": "trace_run_end_excluding_tool_and_compaction_model_calls",
         "tool_model_calls_in_trace": len(tool_events),
         "tool_model_tokens_in_trace": tool_total,
+        "compaction_model_calls_in_trace": len(compaction_events),
+        "compaction_model_tokens_in_trace": sum(
+            int(item.get("total_tokens") or 0) for item in compaction_events
+        ),
     }
     return {
         "total_tokens": (summary.get("total_tokens") if summary else None)
@@ -163,7 +175,7 @@ def _usage(budget: Any, trace_summary: dict | None = None) -> dict | None:
         "by_layer": {"main_agent": main_layer} if summary else {},
         "trace_total_tokens": summary.get("total_tokens"),
         "trace_tool_model_tokens": tool_total,
-        "note": "trace_total_tokens includes tool-internal model calls; main_agent excludes node='tools' to avoid double counting with the rag_summary meter",
+        "note": "trace_total_tokens includes tool-internal and compaction model calls; main_agent excludes node='tools' and internal=true to avoid double counting with the rag_summary meter",
     }
 
 

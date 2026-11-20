@@ -13,6 +13,14 @@ from typing import Any
 SCENE_MODES = frozenset({"agent", "workflow"})
 EXECUTION_MODES = SCENE_MODES | {"workflow_node"}
 
+#: 共享压缩契约的默认阈值（token 驱动）。模型 profile 已知
+#: ``max_input_tokens`` 时，runtime 按 80% 触发 / 20% 保留；未知容量时回退
+#: 到这两个固定值，并在 decision 里标记 ``capacity_source=unknown``。
+#: P1 客服场景仍显式使用 ``("messages", 30)`` / ``("messages", 12)``，
+#: 它们不等于这里的共享默认值，因此会原样透传，不被容量缩放覆盖。
+SUMMARIZATION_DEFAULT_TRIGGER = ("tokens", 60_000)
+SUMMARIZATION_DEFAULT_KEEP = ("tokens", 12_000)
+
 
 @dataclass
 class ExecutionSpec:
@@ -71,8 +79,13 @@ class Scenario:
     fallback_model: Any = None
     enable_todo: bool = True
     enable_summarization: bool = True
+    #: P1 显式的消息条数阈值；共享 contract 的 token 默认值见上方常量。
     summarization_trigger: tuple = ("messages", 30)
     summarization_keep: tuple = ("messages", 12)
+    #: 可选的硬上限覆盖；模型 profile 提供容量时优先用 profile。
+    summarization_context_limit: int | None = None
+    summarization_max_attempts: int | None = None
+    summarization_trim_tokens_to_summarize: int | None = None
     tool_call_limit: int | None = None
     token_budget: int | None = None
     pii_types: list[str] = field(default_factory=list)

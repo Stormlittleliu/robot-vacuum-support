@@ -1,6 +1,6 @@
 # Runtime / scene refactor v1（客服侧）
 
-本文记录 2026-11-18 客服侧重构的契约、行为变化、生效策略、实测证据和缺项。范围只包含 `robot-vacuum-support` 的 `runtime/`、`robot_vacuum_support/`、测试与本文；没有修改编辑器仓库或 P2 的编码产品。
+本文记录 2026-11-18 客服侧重构与 2026-11-20 有界上下文压缩验收的契约、行为变化、生效策略、实测证据和缺项。范围只包含 `robot-vacuum-support` 的 `runtime/`、`robot_vacuum_support/`、测试与本文；没有修改编辑器仓库或 P2 的编码产品。
 
 ## 1. 执行契约
 
@@ -182,6 +182,26 @@
 
 Docker：本轮没有启动 Docker Desktop、daemon 或 GUI，因此没有容器验证。上表是完整 artifact 的正常 `serve.py` 整产品入口，不等于容器 / compose 证据。
 
+### 6.2 2026-11-20 有界上下文压缩整产品验收（v3，固定 artifact）
+
+- 固定 artifact：`robot_vacuum-v4-3fc203fc89`（`..\robot-vacuum-support-built\robot_vacuum-v4-3fc203fc89`；`run.py --check` ok，manifest sha256 `3746ac18f4514e9301e4bd66ccd47da11449faef74b096058d47e0d0fd3ec98e`）。本节结果只绑定该 artifact，不迁移到其他构建。
+- 入口：`serve.py --instance-config`，正常 HTTP/SSE，`127.0.0.1:18085`。provider 是独立受控 fixture `tests/fixtures/protocol_provider.py`（`127.0.0.1:18086`），只实现 OpenAI 兼容协议；它不是真实外部 API，不代表真实 DeepSeek 行为。
+- 隔离与边界：只隔离 data / storage / 端口 / fixture 凭据；未读取或输出真实凭据；未启动 Docker、WSL、Desktop 或 daemon，因此没有容器证据。
+- 配置模型容量：success / fallback / overflow-provider 使用 `AH_CHAT_MAX_INPUT_TOKENS=64000`，overflow-estimate 使用 `1200`。64000 是本项目 `runtime/config/rag.yml` 的配置上限，经实例环境变量写入模型 `profile.max_input_tokens`；它是**本项目设定的上限**，不是 provider 宣称、探测或承诺的真实容量，不能反过来当作 provider 能力证据。
+- 定向测试：`tests/test_summarization_middleware.py`（8）+ `tests/test_runtime_refactor.py`（17）= **25 passed**（langchain conda 环境，`PYTHONPATH=runtime`）。这是组件 / 回归定位测试，不是整产品验收，不能替代第 6.2 节的 HTTP/SSE 结果。
+
+实际运行结果（4 cases，原始报告保持原样）：
+
+- 原始命令实际执行并写出 `report.json` / `closeout.json`，两者 `ok=false`，进程 exit 1。exit 1 的直接原因是**验收器证据读取缺陷**：`trace_rows` 只 glob `storage/outputs/traces`，而产品实际写入 `storage/sessions/<session_id>/outputs/traces`。这不是四个 case 的产品断言失败，原始报告未覆盖、未改写。
+- 修复后 runner 的读取 scope 为指定会话的 `storage/sessions/<session_id>/outputs/traces`。已落盘 trace 证据：
+  - success：`middleware_decision=compacted`，`reason=ok`，`atomic=true`，`before_tokens=1449` → `after_tokens=875`，`summarized_messages=19`，`preserved_messages=14`，`preserved_user_ids` 非空；sentinel 在 summary 请求之后的 main-model 请求中出现；`compaction_model_calls_in_trace=1`。
+  - fallback：`compression_failed` 两次，`reason=fallback`，`before_tokens` 分别为 1449 / 1520；无 `compacted`；首轮有 answer、`last_status=completed`，原历史保留。
+  - overflow-provider：`middleware_decision=context_limit`，`reason=provider_rejected`，`recoverable=true`，`retryable=false`；SSE 为 typed `context_limit`，无假 answer，`last_status=error`。
+  - overflow-estimate：`middleware_decision=context_limit`，`reason=context_limit`，`before_tokens=1990`，`recoverable=true`，`retryable=false`；SSE 边界与 provider 溢出案一致。
+- 独立复核：只读取已落盘的 `case.json` / SSE / provider / trace，按原断言逐条重算，输出 `outputs/runtime-refactor-v3/acceptance/review.json`；未重跑任何分支、未改通过条件、未运行新模型、未覆盖 `report.json` / `closeout.json`。重算后 4 个 case 的原断言均有落盘证据支持；原先因读取路径为空的 6 个 trace 断言（success 2、fallback 2、overflow-provider 1、overflow-estimate 1）恢复为通过。这是证据复核，不是一次新的验收运行；原始 exit 1 / `ok=false` 仅作为验收器缺陷历史保留。
+
+本节结论只说明：该固定 artifact 的 4 个受控压缩场景在已落盘证据上满足原断言。它不等于“修复后的 runner 已端到端复跑通过”，也不等于语义成功率或真实 provider 验收。
+
 ## 7. 缺项与边界
 
 - 本轮没有启动 Docker Desktop、daemon 或 GUI，因此没有镜像缓存构建、compose 或独立 Docker volume 证据。完整 artifact 的 `serve.py` HTTP/SSE 验证仍是整产品入口，但不是容器验证。
@@ -191,20 +211,31 @@ Docker：本轮没有启动 Docker Desktop、daemon 或 GUI，因此没有容器
 - workflow 的节点级有效策略以节点 trace 为准；worker result 的 `effective_policies` 仍是场景级投影。不能拿场景级字段替代节点 override 证据。
 - 全量 pytest 未在本轮重跑；历史 8 项失败没有做 base 对比，不能证明“既存”，按未证既存/未解决保留。本轮定向与相邻测试通过只证明被测试行为。
 - 未做 40–60 集扩展、真实用户量、SLA、线上部署；没有外部队列工单。
+- 2026-11-20 v3 仅绑定 `robot_vacuum-v4-3fc203fc89` 的 4 个受控压缩场景。原始运行 exit 1 是验收器 trace 路径缺陷，`review.json` 只是对已落盘证据的独立重算；修复后的 runner 未对产品重跑，不能写成“验收已通过”。
+- 该轮 25 passed 是定向组件 / 回归测试；provider 为受控协议 fixture，不是真实 API；`AH_CHAT_MAX_INPUT_TOKENS=64000` 是项目配置上限，不是 provider 宣称；无 Docker / WSL / 容器证据。
 
 ## 8. 复现
 
 ```powershell
 $env:PYTHONPATH = "runtime"
 python -m pytest tests/test_runtime_refactor.py -q
+python -m pytest tests/test_summarization_middleware.py tests/test_runtime_refactor.py -q
 
 # 构建新 artifact（已有目录不覆盖）
 python -c "import sys; sys.path.insert(0, 'runtime'); from modules.artifacts.project import build_project; import json; print(json.dumps(build_project('.', r'..\robot-vacuum-support-built', include_assets=True), ensure_ascii=False))"
 
 # 冻结 12 case / 18 turn + 2 checkpoint turns + 错误路径 + 人工接管
 python scripts/run_runtime_refactor_acceptance.py --artifact <artifact> --env-file outputs/runtime-refactor-v1/instance.env --out-dir outputs/runtime-refactor-v2
+
+# 有界压缩整产品验收（4 受控场景；需要可用的受控 provider fixture + 正常 HTTP/SSE）
+python scripts/run_summarization_acceptance.py --artifact <artifact> --out-dir outputs/runtime-refactor-v3/acceptance
+
+# 只复核已落盘证据（不启动产品/provider/模型，不覆盖原报告）
+python scripts/review_summarization_acceptance.py --out-dir outputs/runtime-refactor-v3/acceptance
 ```
 
-证据目录 `outputs/runtime-refactor-v2/` 不提交。
+证据目录 `outputs/runtime-refactor-v2/` 与 `outputs/runtime-refactor-v3/` 不提交。
 
 2026-11-18 策略对齐证据在 `outputs/policy-alignment-v1/`（不提交）：`report.json`、`policy-summary.json`、每个配置的 SSE 原始事件与 trace；三个完整 artifact 在本地 `policy-alignment-built/`。
+
+2026-11-20 压缩验收证据在 `outputs/runtime-refactor-v3/acceptance/`（不提交）：原始 `report.json` / `closeout.json`（exit 1 历史，不覆盖）、每个 case 的 `case.json` / SSE / provider / `storage/sessions/<sid>/outputs/traces`，以及独立重算的 `review.json`。
