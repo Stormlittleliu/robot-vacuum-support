@@ -54,6 +54,10 @@ class SessionCapacity(RuntimeError):
     """All 16 workers are running/pending; idle reclaim cannot help."""
 
 
+class SessionCancelled(RuntimeError):
+    """The SSE client disconnected; the in-flight run was stopped early."""
+
+
 class ApprovalGone(RuntimeError):
     """The pending approval runtime is not in this live worker."""
 
@@ -327,7 +331,7 @@ class SessionProcess:
             self.log.close()
             raise
 
-    def request(self, body: dict, action: str = "run", event_sink=None):
+    def request(self, body: dict, action: str = "run", event_sink=None, cancel_event=None):
         if self.closing or self.process.poll() is not None:
             raise RuntimeError("会话运行进程已退出，请重新打开会话")
         self.last_used = time.time()
@@ -384,17 +388,37 @@ class SessionProcess:
             configured = os.environ.get("AH_INSTANCE_RUN_TIMEOUT_SECONDS", "").strip()
             duration = float(configured or 0)
             deadline = time.monotonic() + duration if duration > 0 else None
+            # When a caller supplies a cancellation flag, never block forever on
+            # replies.get(): poll briefly so a disconnected SSE client can stop
+            # this run and release the worker slot instead of leaving a zombie
+            # occupying one of MAX_WORKERS until the model call finishes.
+            poll_timeout = 0.5 if cancel_event is not None else None
             wait_span = latency.open_span("server.worker_wait", action=action) if latency is not None else None
             wait_status = "ok"
             try:
                 while True:
+                    if cancel_event is not None and cancel_event.is_set():
+                        wait_status = "cancelled"
+                        terminate_process(self.process)
+                        raise SessionCancelled("客户端已断开，本次执行已取消")
                     try:
-                        timeout = max(0.01, deadline - time.monotonic()) if deadline else None
+                        if deadline is not None:
+                            timeout = max(0.01, deadline - time.monotonic())
+                            if poll_timeout is not None:
+                                timeout = min(timeout, poll_timeout)
+                        else:
+                            timeout = poll_timeout
                         payload = replies.get(timeout=timeout)
                     except queue.Empty:
-                        wait_status = "timeout"
-                        terminate_process(self.process)
-                        raise RuntimeError("本次执行超过配置的运行超时，会话进程已停止")
+                        if cancel_event is not None and cancel_event.is_set():
+                            wait_status = "cancelled"
+                            terminate_process(self.process)
+                            raise SessionCancelled("客户端已断开，本次执行已取消")
+                        if deadline is not None and time.monotonic() >= deadline:
+                            wait_status = "timeout"
+                            terminate_process(self.process)
+                            raise RuntimeError("本次执行超过配置的运行超时，会话进程已停止")
+                        continue
                     if "event" in payload:
                         if event_sink is not None:
                             event_sink(payload["event"])
@@ -549,7 +573,7 @@ class SessionManager:
             return session
 
     # ------------------------------------------------------------ requests
-    def run(self, session_id: str, body: dict, event_sink=None, reservation=None):
+    def run(self, session_id: str, body: dict, event_sink=None, reservation=None, cancel_event=None):
         session = reservation or self.get(session_id)
         if reservation is not None and session.session_id != session_id:
             reservation.busy.release()
@@ -560,12 +584,12 @@ class SessionManager:
             metadata = self.store.require_active(session_id)
             if metadata.get("status") == "ended":
                 raise SessionEnded("会话已结束，请先重新打开")
-            return session.request(body, action="run", event_sink=event_sink)
+            return session.request(body, action="run", event_sink=event_sink, cancel_event=cancel_event)
         finally:
             session.busy.release()
             session.last_used = time.time()
 
-    def resume(self, session_id: str, body: dict, event_sink=None, reservation=None):
+    def resume(self, session_id: str, body: dict, event_sink=None, reservation=None, cancel_event=None):
         session = reservation or self.peek(session_id)
         if session is None or not session.pending_thread_id:
             if reservation is not None:
@@ -578,7 +602,7 @@ class SessionManager:
             thread_id = str(body.get("thread_id") or "")
             if thread_id != session.pending_thread_id:
                 raise ApprovalGone("该审批已失效，请重新发送消息")
-            return session.request(body, action="resume", event_sink=event_sink)
+            return session.request(body, action="resume", event_sink=event_sink, cancel_event=cancel_event)
         except RuntimeError as exc:
             if getattr(exc, "code", None) == "approval_gone":
                 raise ApprovalGone(str(exc)) from exc

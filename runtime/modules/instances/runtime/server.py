@@ -7,6 +7,7 @@ UI reachable and reports a degraded readiness instead of a false "ready".
 """
 from __future__ import annotations
 
+import inspect
 import json
 import mimetypes
 import os
@@ -46,6 +47,7 @@ try:
     from .worker import (
         ApprovalGone,
         SessionBusy,
+        SessionCancelled,
         SessionCapacity,
         SessionManager,
     )
@@ -84,6 +86,7 @@ except ImportError:  # artifact runtime is flat (server/store/worker on sys.path
     from worker import (  # type: ignore
         ApprovalGone,
         SessionBusy,
+        SessionCancelled,
         SessionCapacity,
         SessionManager,
     )
@@ -506,8 +509,12 @@ def _health(config) -> dict:
         needs_configuration.append("model_credentials")
         missing.append("model_credentials")
     ready = not missing
+    # Missing credentials or unbound assets are configuration problems the
+    # deployer can fix; a missing manifest/runtime/frontend is a real
+    # degradation. Keep the status consistent with needs_configuration so a
+    # probe can tell the two apart.
     status = "ok" if ready else (
-        "needs_configuration" if missing_bindings else "degraded"
+        "needs_configuration" if needs_configuration else "degraded"
     )
     model_root = Path(config.model_root)
     # Public health is an intentionally safe summary: no filesystem paths, no
@@ -1206,9 +1213,38 @@ def create_app(config) -> FastAPI:
     def _reserve(session_id: str, *, resume: bool = False):
         return reserve_session(manager, store, session_id, resume=resume)
 
-    def _sse(session_id: str, body: dict, action: str, reservation, latency_ctx: dict | None = None, request_span=None):
+    def _sse(session_id: str, body: dict, action: str, reservation, latency_ctx: dict | None = None, request_span=None, request: Request | None = None):
+        # A bounded polling queue plus an explicit cancellation flag. When the
+        # SSE client disconnects, events() stops consuming and sets the flag;
+        # the worker's reply wait loop polls it and terminates the child
+        # process so one abandoned turn cannot occupy a MAX_WORKERS slot.
         updates: queue.Queue = queue.Queue()
+        cancel_event = threading.Event()
         ctx = dict(latency_ctx or {})
+
+        def _manager_call(method, session_id, request_body, event_sink, reservation):
+            """Call run/resume with cancel_event when the manager supports it.
+
+            Tests and older artifacts may use a manager without the new kwarg;
+            detect support once so those callers keep their original signature.
+            """
+            try:
+                params = inspect.signature(method).parameters
+                supports = "cancel_event" in params or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD
+                    for p in params.values()
+                )
+            except (TypeError, ValueError):  # pragma: no cover - builtins
+                supports = False
+            if supports:
+                return method(
+                    session_id, request_body, event_sink=event_sink,
+                    reservation=reservation, cancel_event=cancel_event,
+                )
+            return method(
+                session_id, request_body, event_sink=event_sink,
+                reservation=reservation,
+            )
 
         def execute():
             handed_to_manager = False
@@ -1272,12 +1308,12 @@ def create_app(config) -> FastAPI:
                                 **ctx,
                                 "worker_parent_span_id": getattr(run_span, "span_id", None),
                             }
-                            result = manager.resume(
-                                session_id, request_body, event_sink=on_event, reservation=reservation
+                            result = _manager_call(
+                                manager.resume, session_id, request_body, on_event, reservation,
                             )
                     else:
-                        result = manager.resume(
-                            session_id, request_body, event_sink=on_event, reservation=reservation
+                        result = _manager_call(
+                            manager.resume, session_id, request_body, on_event, reservation,
                         )
                 else:
                     if latency is not None:
@@ -1286,12 +1322,12 @@ def create_app(config) -> FastAPI:
                                 **ctx,
                                 "worker_parent_span_id": getattr(run_span, "span_id", None),
                             }
-                            result = manager.run(
-                                session_id, request_body, event_sink=on_event, reservation=reservation
+                            result = _manager_call(
+                                manager.run, session_id, request_body, on_event, reservation,
                             )
                     else:
-                        result = manager.run(
-                            session_id, request_body, event_sink=on_event, reservation=reservation
+                        result = _manager_call(
+                            manager.run, session_id, request_body, on_event, reservation,
                         )
 
                 if SUPPORT_ENABLED:
@@ -1364,6 +1400,22 @@ def create_app(config) -> FastAPI:
                             **observable,
                         }
                     )
+            except SessionCancelled:
+                # The SSE client went away. The worker was terminated and its
+                # busy slot released; close out any pending support state so a
+                # later turn does not see a dangling run. Nobody is listening on
+                # the stream, so no error event is emitted.
+                if SUPPORT_ENABLED and prepared is not None:
+                    try:
+                        support_execution.fail_run(
+                            store,
+                            session_id,
+                            prepared,
+                            SessionCancelled("客户端已断开，本次执行已取消"),
+                            error_message="客户端已断开，本次执行已取消",
+                        )
+                    except Exception:  # noqa: BLE001 - best effort on disconnect
+                        pass
             except Exception as exc:  # noqa: BLE001 - delivered through SSE
                 # Keep the user/approval evidence and add an explicit error row.
                 # Provider/model text is reduced to a safe, typed message; never
@@ -1419,12 +1471,42 @@ def create_app(config) -> FastAPI:
 
         threading.Thread(target=execute, daemon=True).start()
 
+        def _client_gone() -> bool:
+            """Check client disconnect from this threadpool generator thread."""
+            if request is None:
+                return False
+            try:
+                import anyio
+                from anyio.from_thread import run as from_thread_run
+
+                # is_disconnected() is async; bridge it from the sync generator
+                # that Starlette runs in an anyio worker thread.
+                return bool(from_thread_run(request.is_disconnected))
+            except Exception:  # noqa: BLE001 - no live loop (e.g. TestClient)
+                return False
+
+        def _next_event():
+            """Pull an event, polling so a disconnect can cancel the run."""
+            while True:
+                try:
+                    # Bounded wait: never block forever if the producer dies.
+                    return updates.get(timeout=0.5), False
+                except queue.Empty:
+                    if _client_gone():
+                        cancel_event.set()
+                        return None, True
+                    # Producer may still be working; keep polling.
+                    continue
+
         def events():
+            cancelled = False
             if latency is not None:
                 first = True
                 try:
                     while True:
-                        event = updates.get()
+                        event, cancelled = _next_event()
+                        if cancelled:
+                            break
                         if first:
                             first = False
                             latency.point(
@@ -1437,14 +1519,22 @@ def create_app(config) -> FastAPI:
                             latency.point("server.sse_done", context=ctx)
                             break
                 finally:
+                    cancel_event.set()
                     if request_span is not None:
-                        request_span.end(status="ok")
+                        request_span.end(status="cancelled" if cancelled else "ok")
             else:
-                while True:
-                    event = updates.get()
-                    yield "data: " + json.dumps(event, ensure_ascii=False, default=str) + "\n\n"
-                    if event["type"] == "done":
-                        break
+                try:
+                    while True:
+                        event, cancelled = _next_event()
+                        if cancelled:
+                            break
+                        yield "data: " + json.dumps(event, ensure_ascii=False, default=str) + "\n\n"
+                        if event["type"] == "done":
+                            break
+                finally:
+                    # Generator close on disconnect also reaches here and
+                    # signals the worker even if _client_gone could not run.
+                    cancel_event.set()
 
         headers = {}
         if latency is not None and ctx.get("request_id"):
@@ -1489,7 +1579,7 @@ def create_app(config) -> FastAPI:
             kind, value = _handoff_or_reserve(session_id, body.prompt)
             if kind == "handoff":
                 return _handoff_sse(value["ticket"], value["message"])
-            return _sse(session_id, {"prompt": body.prompt}, "run", value)
+            return _sse(session_id, {"prompt": body.prompt}, "run", value, request=request)
         request_id = request.headers.get("X-RVS-Request-Id") or latency.new_id("req")
         turn_id = request.headers.get("X-RVS-Turn-Id") or latency.new_id("turn")
         cold = manager.peek(session_id) is None
@@ -1513,6 +1603,7 @@ def create_app(config) -> FastAPI:
                 value,
                 latency_ctx=ctx,
                 request_span=request_span,
+                request=request,
             )
 
     @dual(
@@ -1528,13 +1619,14 @@ def create_app(config) -> FastAPI:
             **API_ERROR_RESPONSES,
         },
     )
-    def resume_message(session_id: str, body: ResumeRequest):
+    def resume_message(session_id: str, body: ResumeRequest, request: Request):
         reservation = _reserve(session_id, resume=True)
         return _sse(
             session_id,
             {"thread_id": body.thread_id, "decision": body.decision},
             "resume",
             reservation,
+            request=request,
         )
 
     # ------------------------------------------------------------ files
