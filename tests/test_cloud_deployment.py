@@ -251,6 +251,9 @@ def test_container_files_are_separated_and_asset_safe():
         "proxy_cache off",
         "proxy_read_timeout 3600s",
         "X-Accel-Buffering",
+        "proxy_set_header Host $http_host",
+        # Without this, "return 302 /admin.html" is rewritten to the listen port.
+        "absolute_redirect off",
     ):
         assert marker in nginx
 
