@@ -254,6 +254,9 @@ def test_container_files_are_separated_and_asset_safe():
         "proxy_set_header Host $http_host",
         # Without this, "return 302 /admin.html" is rewritten to the listen port.
         "absolute_redirect off",
+        # Public-mode hardening is opt-in through these two include points.
+        "include /etc/nginx/conf.d/http-extra/*.conf",
+        "include /etc/nginx/conf.d/api-extra/*.conf",
     ):
         assert marker in nginx
 
