@@ -1,0 +1,5 @@
+# Dependencies needed to run the test suite but not the application.
+# pytest and httpx (required by fastapi.testclient) were previously only
+# present because the developer environment happened to have them.
+pytest==9.2.0
+httpx==0.28.1
