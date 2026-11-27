@@ -261,6 +261,18 @@ def test_container_files_are_separated_and_asset_safe():
         assert marker in nginx
 
 
+def test_host_registry_is_loopback_only_and_persistent():
+    """The self-hosted registry must not be reachable without the SSH tunnel."""
+    compose = yaml.safe_load(
+        (ROOT / "deploy" / "registry" / "docker-compose.yml").read_text(encoding="utf-8")
+    )
+    registry = compose["services"]["registry"]
+    assert registry["ports"] == ["127.0.0.1:5000:5000"]
+    assert registry["volumes"] == ["registry-data:/var/lib/registry"]
+    assert "registry-data" in compose["volumes"]
+    assert registry["environment"]["REGISTRY_STORAGE_DELETE_ENABLED"] == "true"
+
+
 def test_docker_requirements_use_cpu_torch_and_compose_reuses_image():
     """Docker must not pull the multi-GB CUDA payload; local dev stays unchanged."""
     compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))

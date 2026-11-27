@@ -1,0 +1,46 @@
+# Loopback-only Docker registry for the cloud host.
+#
+# The cloud console exposes no personal-edition registry for this account, so
+# the host runs its own. rvs-backend is built on the workstation, so it needs a
+# registry path of its own: production and staging reference one immutable tag
+# (RVS_BACKEND_IMAGE=127.0.0.1:5000/rvs/backend:<short-sha>) and a rollback is
+# a re-pull of an older tag.
+#
+# On the host (port 5000 is bound to loopback, nothing to open in the firewall):
+#   mkdir -p ~/rvs-registry && cp deploy/registry/docker-compose.yml ~/rvs-registry/
+#   cd ~/rvs-registry && sudo docker compose up -d
+#
+# Security model: the registry is reachable from the host only. Docker treats
+# 127.0.0.0/8 as an insecure registry by default, so it needs no TLS and no
+# daemon.json change; the SSH tunnel that reaches it from elsewhere is the
+# authentication layer. Do not publish this port on 0.0.0.0 without adding
+# htpasswd auth and TLS.
+#
+# Images live in the rvs-registry_registry-data volume. Deleting a tag through
+# the /v2 API is enabled, but the blobs are only reclaimed by a garbage collect:
+#   sudo docker compose exec registry registry garbage-collect /etc/docker/registry/config.yml
+name: rvs-registry
+
+services:
+  registry:
+    image: registry:2
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5000:5000"
+    environment:
+      REGISTRY_STORAGE_DELETE_ENABLED: "true"
+    volumes:
+      - registry-data:/var/lib/registry
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:5000/v2/ || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  registry-data:
