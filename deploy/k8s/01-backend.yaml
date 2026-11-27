@@ -1,0 +1,135 @@
+# Backend: the same image as the compose deployment, plus baked-in assets.
+# Order of interest for practice: ConfigMap -> PVC -> Deployment (probes,
+# strategy, fsGroup) -> Service (its name is what nginx.conf proxies to).
+---
+# Non-secret configuration. Mirrors the `environment:` block of
+# docker-compose.yml. Secrets are NOT here; they come from the Secret
+# `rvs-secrets` created with  kubectl create secret  (see PRACTICE.md).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: backend-env
+data:
+  # nginx serves the UI, so the backend must not register its static routes.
+  RVS_SERVE_STATIC: "false"
+  RVS_BIND_HOST: "0.0.0.0"
+  RVS_PORT: "8000"
+  # Asset paths baked into the image by deploy/k8s/Dockerfile.
+  RVS_ASSETS_ROOT: /assets
+  RVS_KNOWLEDGE_DIR: /assets/knowledge
+  RVS_MODEL_DIR: /assets/models/bge-small-zh-v1.5
+  RVS_RAG_INDEX_DIR: /assets/rag_index
+  RVS_INSTANCE_NAME: 扫地机器人售后客服
+
+---
+# Writable state: the artifact built at startup, sessions, handoff tickets.
+# kind ships the `local-path` StorageClass as default, so no storageClassName
+# is needed. ReadWriteOnce + a single replica is exactly what this app is.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: backend-data
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 2Gi
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backend
+  labels:
+    app.kubernetes.io/name: backend
+spec:
+  # Sessions and locks live in this one process; 2 replicas would each see a
+  # different set of sessions. Try it in PRACTICE.md and see what happens.
+  replicas: 1
+  strategy:
+    # The app cannot run twice against the same volume (file locks, and the
+    # default RollingUpdate would start the new pod BEFORE stopping the old
+    # one). Recreate = stop old, then start new. Trade-off: a few seconds of
+    # downtime on every update.
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: backend
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: backend
+    spec:
+      # uvicorn gets SIGTERM and has 10s to drain; leave room for in-flight SSE.
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        # The image runs as uid 10001; make the mounted volume writable by it.
+        fsGroup: 10001
+      containers:
+        - name: backend
+          image: rvs-backend:k8s-b9bd33b
+          # The image is loaded into the kind node with `kind load`; never pull.
+          imagePullPolicy: Never
+          ports:
+            - name: http
+              containerPort: 8000
+          envFrom:
+            - configMapRef:
+                name: backend-env
+            - secretRef:
+                name: rvs-secrets
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          # The container builds the artifact into /data on first start, which
+          # takes a while. The startup probe holds liveness/readiness back
+          # until the server answers, so it is not killed mid-build.
+          startupProbe:
+            httpGet:
+              path: /api/health/live
+              port: http
+            periodSeconds: 5
+            failureThreshold: 36   # 36 x 5s = 180s budget
+          # 503 (= NotReady) until model, assets and credentials are in place.
+          readinessProbe:
+            httpGet:
+              path: /api/health/ready
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /api/health/live
+              port: http
+            periodSeconds: 30
+            timeoutSeconds: 6
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 500m
+              memory: 1Gi
+            limits:
+              # Memory only. A CPU limit would throttle the model under load
+              # and turn latency into timeouts that look like crashes.
+              memory: 3Gi
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: backend-data
+
+---
+# ClusterIP: reachable only inside the cluster, as `backend` from the same
+# namespace. The name is what deploy/nginx.conf already proxies to
+# (`proxy_pass http://backend:8000`), so that file is reused unchanged.
+apiVersion: v1
+kind: Service
+metadata:
+  name: backend
+spec:
+  selector:
+    app.kubernetes.io/name: backend
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http

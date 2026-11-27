@@ -1,0 +1,6 @@
+# Namespace: everything for this app lives here, so practice and cleanup are
+# one command:  kubectl delete -k deploy
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: rvs

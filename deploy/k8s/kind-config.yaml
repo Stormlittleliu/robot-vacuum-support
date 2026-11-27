@@ -1,0 +1,18 @@
+# kind cluster definition for local Kubernetes practice.
+#
+#   kind create cluster --config deploy/k8s/kind-config.yaml
+#
+# One control-plane node (it also runs your workloads) is enough: this app is
+# single-process by design and cannot use multiple replicas anyway.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: rvs
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      # Expose the frontend NodePort Service on the Windows host so the
+      # browser can reach http://127.0.0.1:18081 without port-forward.
+      # containerPort must equal the Service's nodePort.
+      - containerPort: 30080
+        hostPort: 18081
+        protocol: TCP

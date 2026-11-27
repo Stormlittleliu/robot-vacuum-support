@@ -1,0 +1,38 @@
+# Kustomize entry point:
+#   kubectl apply -k deploy
+#
+# This file lives in deploy/ (not deploy/k8s/) because Kustomize only reads
+# files at or below its own directory, and it needs deploy/nginx.conf.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: rvs
+
+resources:
+  - k8s/00-namespace.yaml
+  - k8s/01-backend.yaml
+  - k8s/02-frontend.yaml
+
+configMapGenerator:
+  - name: nginx-conf
+    files:
+      # The compose deployment's nginx config, reused unchanged: it already
+      # proxies to `http://backend:8000`, and the backend Service has that name.
+      - default.conf=nginx.conf
+    # The generated ConfigMap gets a hash suffix on purpose: editing nginx.conf
+    # yields a new ConfigMap, which rolls the frontend Deployment automatically.
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: rvs
+    includeSelectors: false
+
+images:
+  # Single place to change the backend image tag: it rewrites BOTH uses of it
+  # (the backend container and the frontend's initContainer). Update flow:
+  #   1. docker build -t rvs-backend:k8s-<git-sh> -f deploy/k8s/Dockerfile assets
+  #   2. import the image into the kind node (see PRACTICE.md)
+  #   3. change newTag here, then  kubectl apply -k deploy
+  #   4. kubectl -n rvs rollout status deploy/backend   (or `rollout undo`)
+  - name: rvs-backend
+    newTag: k8s-b9bd33b
