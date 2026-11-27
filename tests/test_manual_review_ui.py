@@ -61,6 +61,21 @@ def delay_fetch(cdp, *, method: str, path_contains: str, delay_ms: int) -> None:
     assert cdp.eval(script)
 
 
+def wait_selection(cdp, case_id: str, *, timeout: float = 15.0) -> None:
+    """Wait until selection, list highlight and the detail panel all show case_id.
+
+    After a filter or scope switch the app reloads the case asynchronously, so
+    the panel trails the selection by one request. Assert only on the settled
+    state, otherwise the panel still shows the previously opened case."""
+    cdp.wait_js(
+        f"window.__reviewSnapshot().selectedCaseId === {json.dumps(case_id)} "
+        f"&& window.__reviewSnapshot().panelCaseId === {json.dumps(case_id)} "
+        f"&& window.__reviewSnapshot().activeCaseId === {json.dumps(case_id)}",
+        timeout=timeout,
+        label=f"selection settled on {case_id}",
+    )
+
+
 def select_case(cdp, case_id: str, *, timeout: float = 15.0) -> None:
     cdp.eval(
         f"""(() => {{
@@ -70,13 +85,7 @@ def select_case(cdp, case_id: str, *, timeout: float = 15.0) -> None:
           return true;
         }})()"""
     )
-    cdp.wait_js(
-        f"window.__reviewSnapshot().selectedCaseId === {json.dumps(case_id)} "
-        f"&& window.__reviewSnapshot().panelCaseId === {json.dumps(case_id)} "
-        f"&& window.__reviewSnapshot().activeCaseId === {json.dumps(case_id)}",
-        timeout=timeout,
-        label=f"selected {case_id}",
-    )
+    wait_selection(cdp, case_id, timeout=timeout)
 
 
 def assert_selection_consistent(cdp, case_id: str) -> dict:
@@ -299,6 +308,7 @@ def test_filter_scope_run_and_stale_detail_keep_selection_consistent(browser):
         + json.dumps(CASE_A),
         label="filter hides B and selects A",
     )
+    wait_selection(cdp, CASE_A)
     assert_selection_consistent(cdp, CASE_A)
 
     # Dirty draft + filter switch: confirm=true means the switch proceeds, the
@@ -335,6 +345,7 @@ def test_filter_scope_run_and_stale_detail_keep_selection_consistent(browser):
         + json.dumps(CASE_A),
         label="dirty filter switch selects A",
     )
+    wait_selection(cdp, CASE_A)
     assert_selection_consistent(cdp, CASE_A)
     assert cdp.eval(
         "Object.keys(localStorage).some(k => k.startsWith('mr-draft:v1:') && k.includes("

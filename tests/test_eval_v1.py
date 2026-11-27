@@ -25,6 +25,14 @@ def _sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _readme_quote() -> str:
+    # Read from the file rather than hard-coding a sentence: this fixture only
+    # needs some text that exists verbatim in README.md, and pinning old README
+    # wording made it fail whenever the README was reworded.
+    first_line = (ROOT / "README.md").read_text(encoding="utf-8").splitlines()[0]
+    return first_line.lstrip("#").strip()
+
+
 def _case(case_id: str, split: str, *, state: dict, claims: list[str] | None = None) -> dict:
     return {
         "id": case_id,
@@ -50,7 +58,7 @@ def _case(case_id: str, split: str, *, state: dict, claims: list[str] | None = N
             {
                 "id": "e1",
                 "file": "README.md",
-                "quote": "扫地机器人信息问答客服",
+                "quote": _readme_quote(),
                 "sha256": _sha(ROOT / "README.md"),
                 "kind": "requirement",
             }

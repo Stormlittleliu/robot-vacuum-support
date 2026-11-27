@@ -89,6 +89,12 @@ $py = "C:/Users/28980/anaconda3/envs/langchain/python.exe"
 `--no-evidence` 只跳过 quote 提取，因此**不能**证明漂移 quote 仍存在，遇到 requirement
 hash 漂移会 fail closed；approved baseline 必须用完整的 `validate-data`。
 
+因此 **README.md 里被数据集引用的需求原句不能改写措辞**：即 `eval/datasets/v1/evidence_index.json` 中
+`kind: requirement` 指向 README.md 的 5 句（知识范围、回答要求、工具边界、检索来源语义、评测证据范围）。
+README 新增章节不受影响，但改写或删除这 5 句会让 `validate-data` 和 `tests/test_eval_selection.py`
+失败。2026-11-17 精简 README 时曾把它们改写，导致校验持续失败，11-27 已恢复原句。确需变更需求措辞时，
+应重新生成并复核数据集，而不是放宽校验。
+
 `--split holdout` 只是显式参数，不另造审批。当前正式流程要求：holdout 本轮只做
 schema/证据完整性和 freeze hash，不运行、不据之调参。若未来为了调产品而看过
 holdout 答案，必须把受影响 case 迁入 development 并补新的 holdout，不能继续把
