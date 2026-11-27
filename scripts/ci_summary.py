@@ -129,16 +129,54 @@ def summarize(report: Path, top: int) -> str:
     return "\n".join(lines)
 
 
+def notice(report: Path) -> str:
+    """One GitHub workflow command: totals plus the names of failing tests.
+
+    The full report is an artifact that only repository collaborators can
+    download. A notice annotation on the run page is visible to anyone.
+    """
+    root = ET.parse(report).getroot()
+    cases = list(root.iter("testcase"))
+    totals = collections.Counter()
+    failed: list[str] = []
+    for case in cases:
+        path = _test_file(case.get("classname", ""))
+        if case.find("failure") is not None:
+            totals["fail"] += 1
+            failed.append(f"{path}::{case.get('name', '')}")
+        elif case.find("error") is not None:
+            totals["error"] += 1
+            failed.append(f"{path}::{case.get('name', '')}")
+        elif case.find("skipped") is not None:
+            totals["skip"] += 1
+        else:
+            totals["pass"] += 1
+    summary = f"pass {totals['pass']}, fail {totals['fail']}, error {totals['error']}, skip {totals['skip']} (total {sum(totals.values())})"
+    if failed:
+        body = f"{summary}. Failed: " + ", ".join(failed)
+    else:
+        body = f"{summary}."
+    # GitHub truncates annotation messages; keep the list whole where it fits.
+    limit = 3800
+    if len(body) > limit:
+        shown = len(failed)
+        while shown and len(f"{summary}. Failed ({len(failed) - shown} not listed): " + ", ".join(failed[:shown])) > limit:
+            shown -= 1
+        body = f"{summary}. Failed ({len(failed) - shown} not listed): " + ", ".join(failed[:shown])
+    return "::notice title=test results::" + body.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("report", type=Path)
     parser.add_argument("--top", type=int, default=25, help="number of distinct failure messages to list")
+    parser.add_argument("--notice-only", action="store_true", help="print only the one-line annotation instead of the Markdown report")
     args = parser.parse_args(argv)
     if not args.report.is_file():
         print(f"No report at {args.report}: pytest did not get as far as writing one.", file=sys.stderr)
         return 1
     try:
-        print(summarize(args.report, args.top))
+        print(notice(args.report) if args.notice_only else summarize(args.report, args.top))
     except ET.ParseError as error:
         print(f"Report at {args.report} is not well-formed XML: {error}", file=sys.stderr)
         return 1

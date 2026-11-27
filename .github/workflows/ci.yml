@@ -40,11 +40,26 @@ jobs:
             requirements-dev.txt
 
       # Same two-step install as the Dockerfile: the CPU-only torch wheel
-      # first, so pip never resolves the CUDA build of PyTorch.
+      # first, so pip never resolves the CUDA build of torch.
+      #
+      # On failure the tail of pip's own output is repeated as an error
+      # annotation, so the cause is readable on the run page without
+      # downloading the full log.
       - name: Install dependencies
         run: |
-          python -m pip install --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple -r requirements-docker.txt
-          python -m pip install -r requirements.txt -r requirements-dev.txt
+          if ! {
+            python -m pip install --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple -r requirements-docker.txt
+            python -m pip install -r requirements.txt -r requirements-dev.txt
+          } > pip-install.log 2>&1; then
+            python - <<'PY'
+            from pathlib import Path
+            tail = Path("pip-install.log").read_text(errors="replace")[-3000:]
+            print("::error title=pip install failed::" + tail.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))
+            PY
+            cat pip-install.log
+            exit 1
+          fi
+          tail -n 2 pip-install.log
 
       # `python -m pytest`, not `pytest`: several tests import the project by
       # top-level name and rely on the working directory being on sys.path.
@@ -55,10 +70,13 @@ jobs:
 
       # `always` so a failing run still produces its report. pipefail: without
       # it tee's exit status would hide a missing or unreadable report.
+      # The annotation carries the totals and failing test names to the run
+      # page; the full report stays in the step summary and the artifact.
       - name: Summarize report
         if: always()
         run: |
           set -o pipefail
+          python scripts/ci_summary.py ci-report.junit.xml --notice-only
           python scripts/ci_summary.py ci-report.junit.xml | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload report
