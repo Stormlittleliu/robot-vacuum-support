@@ -44,18 +44,16 @@ jobs:
       #
       # On failure the tail of pip's own output is repeated as an error
       # annotation, so the cause is readable on the run page without
-      # downloading the full log.
+      # downloading the full log. One `python -c` line, no heredoc: a
+      # heredoc terminator indented in YAML silently swallows the rest of
+      # the step and the whole script fails to parse.
       - name: Install dependencies
         run: |
           if ! {
             python -m pip install --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple -r requirements-docker.txt
             python -m pip install -r requirements.txt -r requirements-dev.txt
           } > pip-install.log 2>&1; then
-            python - <<'PY'
-            from pathlib import Path
-            tail = Path("pip-install.log").read_text(errors="replace")[-3000:]
-            print("::error title=pip install failed::" + tail.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))
-            PY
+            python -c 'from pathlib import Path; tail = Path("pip-install.log").read_text(errors="replace")[-3000:]; print("::error title=pip install failed::" + tail.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))'
             cat pip-install.log
             exit 1
           fi
