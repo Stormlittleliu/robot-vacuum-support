@@ -278,7 +278,7 @@ def test_container_files_are_separated_and_asset_safe():
         "proxy_set_header X-Request-Id $request_id",
         "location = /api/metrics",
         "location = /internal/metrics",
-        "listen 127.0.0.1:8083",
+        "listen 8083;",
     ):
         assert marker in nginx
 

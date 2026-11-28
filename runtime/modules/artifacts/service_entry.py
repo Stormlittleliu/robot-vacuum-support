@@ -84,6 +84,7 @@ def main() -> int:
         port=config.port,
         workers=1,
         timeout_graceful_shutdown=10,
+        access_log=False,
     )
     return 0
 
