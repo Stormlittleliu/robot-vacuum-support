@@ -28,6 +28,9 @@ services:
       RVS_ADMIN_TOKEN: "${RVS_ADMIN_TOKEN:?RVS_ADMIN_TOKEN is required}"
       RVS_ACCESS_TOKEN: "${RVS_ACCESS_TOKEN:?RVS_ACCESS_TOKEN is required}"
       RVS_ALLOWED_ORIGINS: "${RVS_ALLOWED_ORIGINS:-}"
+      # M3: backend sits behind nginx on the internal network; trust its
+      # X-Real-IP for request logs/audit. It never bypasses authentication.
+      RVS_TRUST_PROXY_HEADERS: "1"
       DEEPSEEK_API_KEY: "${DEEPSEEK_API_KEY:-}"
     volumes:
       # Read-only local assets. Restore them from the trusted backup first.

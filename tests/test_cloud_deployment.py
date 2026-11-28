@@ -374,3 +374,39 @@ def test_generated_serve_entry_uses_one_uvicorn_worker():
 
     assert "workers=1" in SERVICE_ENTRY
     assert "timeout_graceful_shutdown=10" in SERVICE_ENTRY
+
+
+def test_internal_metrics_endpoint_exposes_frozen_names(client):
+    _app, api = client
+    response = api.get("/internal/metrics")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/plain")
+    text = response.text
+    for name in (
+        "rvs_http_requests_total",
+        "rvs_turns_total",
+        "rvs_model_tokens_total",
+        "rvs_build_info",
+    ):
+        assert name in text
+    # Only nginx proxies the internal endpoint; the app has no /api alias. An
+    # unauthenticated /api/metrics is rejected by the auth guard (401) or 404
+    # once authenticated; the public 404 guarantee is enforced by nginx.conf.
+    assert api.get("/api/metrics").status_code in {401, 404}
+
+
+def test_auth_failure_is_audited(client, tmp_path):
+    _app, api = client
+    bad = api.get("/api/admin/handoff?status=all", headers={"Authorization": "Bearer wrong"})
+    assert bad.status_code == 401
+    audit_file = tmp_path / "data" / "audit" / "audit.jsonl"
+    assert audit_file.is_file()
+    events = [
+        json.loads(line)
+        for line in audit_file.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert any(
+        event["action"] == "admin_auth" and event["result"] == "denied"
+        for event in events
+    )
