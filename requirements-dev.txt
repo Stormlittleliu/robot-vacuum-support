@@ -5,3 +5,10 @@
 pytest==9.2.0
 httpx==0.28.1
 inspect_ai==0.3.280
+# inspect_ai 0.3.280 hard-imports ``acp.helpers`` (inspect_ai/agent/_acp), but
+# does not bound the dependency. agent-client-protocol 1.x dropped that module,
+# so an unconstrained install resolves to 1.1.0 and the eval smoke test dies
+# with ModuleNotFoundError before it runs a single sample. Pin to the release
+# the developer environment was verified against; revisit when inspect_ai is
+# bumped.
+agent-client-protocol==0.12.1
