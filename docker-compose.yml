@@ -57,6 +57,8 @@ services:
         condition: service_healthy
     ports:
       - "${PUBLIC_PORT:-8080}:8080"
+      # M3: metrics only on the host loopback; the public server never routes it.
+      - "127.0.0.1:8083:8083"
     volumes:
       - ./product_ui:/usr/share/nginx/html:ro
       - ./deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro

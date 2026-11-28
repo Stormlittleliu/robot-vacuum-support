@@ -224,7 +224,8 @@ def test_container_files_are_separated_and_asset_safe():
     assert set(services) == {"backend", "frontend"}
     assert "ports" not in services["backend"]
     assert services["backend"]["expose"] == ["8000"]
-    assert len(services["frontend"]["ports"]) == 1
+    assert len(services["frontend"]["ports"]) == 2
+    assert "127.0.0.1:8083:8083" in services["frontend"]["ports"]
     assert services["backend"]["environment"]["RVS_SERVE_STATIC"] == "false"
     assert ":?" in services["backend"]["environment"]["RVS_ADMIN_TOKEN"]
     assert ":?" in services["backend"]["environment"]["RVS_ACCESS_TOKEN"]
@@ -271,6 +272,13 @@ def test_container_files_are_separated_and_asset_safe():
         "limit_conn conn 20",
         "limit_req zone=admin burst=6 nodelay",
         "limit_req zone=session burst=5 nodelay",
+        # M3: request-id shared by nginx/backend/audit, metrics never public.
+        "log_format rvs",
+        "access_log /var/log/nginx/access.log rvs",
+        "proxy_set_header X-Request-Id $request_id",
+        "location = /api/metrics",
+        "location = /internal/metrics",
+        "listen 127.0.0.1:8083",
     ):
         assert marker in nginx
 
