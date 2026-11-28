@@ -1,11 +1,12 @@
 #!/usr/bin/env python
 """Turn a pytest JUnit report into a short Markdown summary for CI.
 
-Usage: python scripts/ci_summary.py PATH_TO_JUNIT_XML [--top N]
+Usage: python scripts/ci_summary.py PATH_TO_JUNIT_XML [--top N] [--notice-only]
 
-Prints Markdown to stdout. The exit status is non-zero only when the report
-is missing or unreadable; failing tests do not change it, because this
-script reports results and does not judge them.
+Prints Markdown to stdout, or with --notice-only a single GitHub workflow
+command. The exit status is non-zero only when the report is missing or
+unreadable; failing tests do not change it, because this script reports
+results and does not judge them.
 
 The "reason" column is a keyword heuristic over the error text. Use it to
 decide where to look first, not as proof of why a test failed.
@@ -20,6 +21,9 @@ import re
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
+
+# GitHub caps an annotation message at 4096 characters.
+ANNOTATION_LIMIT = 3800
 
 # Keyword -> bucket, checked in order. The first match wins.
 REASON_RULES = (
@@ -45,6 +49,15 @@ def _test_file(classname: str) -> str:
     return classname.replace(".", "/")
 
 
+def _id(path: str, name: str) -> str:
+    """A test id such as ``tests/test_x.py::test_y``.
+
+    A collection error has no file: pytest reports the module name as the
+    case name and leaves the classname empty.
+    """
+    return f"{path}::{name}" if path else name
+
+
 def _normalize(message: str) -> str:
     """Collapse a failure message so identical errors count as one row."""
     text = " ".join(message.split())
@@ -65,42 +78,48 @@ def _reason(message: str) -> str:
     return "other"
 
 
-def summarize(report: Path, top: int) -> str:
-    root = ET.parse(report).getroot()
-    suites = [root] if root.tag == "testsuite" else list(root.iter("testsuite"))
-    cases = [case for suite in suites for case in suite.iter("testcase")]
+def _outcomes(report: Path) -> list[tuple[str, str, str, str]]:
+    """(test file, test name, outcome, message) for every case in the report."""
+    rows: list[tuple[str, str, str, str]] = []
+    for case in ET.parse(report).getroot().iter("testcase"):
+        path = _test_file(case.get("classname", ""))
+        name = case.get("name", "")
+        for outcome, tag in (("fail", "failure"), ("error", "error"), ("skip", "skipped")):
+            node = case.find(tag)
+            if node is not None:
+                rows.append((path, name, outcome, node.get("message", "") or ""))
+                break
+        else:
+            rows.append((path, name, "pass", ""))
+    return rows
 
+
+def _totals(rows: list[tuple[str, str, str, str]]) -> str:
+    counts = collections.Counter(outcome for _, _, outcome, _ in rows)
+    return f"pass {counts['pass']}, fail {counts['fail']}, error {counts['error']}, skip {counts['skip']} (total {len(rows)})"
+
+
+def summarize(report: Path, top: int) -> str:
+    rows = _outcomes(report)
     per_file: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
     reasons: collections.Counter = collections.Counter()
     failures: dict[str, dict] = {}
     skips: collections.Counter = collections.Counter()
-    for case in cases:
-        path = _test_file(case.get("classname", ""))
-        if case.find("failure") is not None:
-            outcome = "fail"
-            message = case.find("failure").get("message", "") or ""
-        elif case.find("error") is not None:
-            outcome = "error"
-            message = case.find("error").get("message", "") or ""
-        elif case.find("skipped") is not None:
-            outcome = "skip"
-            message = case.find("skipped").get("message", "") or ""
-        else:
-            outcome, message = "pass", ""
+    for path, name, outcome, message in rows:
         per_file[path][outcome] += 1
         if outcome in ("fail", "error"):
             key = _normalize(message)
             row = failures.setdefault(key, {"count": 0, "outcome": outcome, "reason": _reason(message), "example": ""})
             row["count"] += 1
-            row["example"] = f"{path}::{case.get('name', '')}"
+            row["example"] = _id(path, name)
             reasons[row["reason"]] += 1
         elif outcome == "skip":
             skips[_normalize(message)] += 1
 
-    totals = collections.Counter({outcome: sum(c[outcome] for c in per_file.values()) for outcome in ("pass", "fail", "error", "skip")})
-    total = sum(totals.values())
-    lines = ["## Test results", "", f"| total | pass | fail | error | skip |", "|---|---|---|---|---|"]
-    lines.append(f"| {total} | {totals['pass']} | {totals['fail']} | {totals['error']} | {totals['skip']} |")
+    counts = collections.Counter(outcome for _, _, outcome, _ in rows)
+    total = len(rows)
+    lines = ["## Test results", "", "| total | pass | fail | error | skip |", "|---|---|---|---|---|"]
+    lines.append(f"| {total} | {counts['pass']} | {counts['fail']} | {counts['error']} | {counts['skip']} |")
     lines.append("")
 
     if reasons:
@@ -111,7 +130,7 @@ def summarize(report: Path, top: int) -> str:
     problem_files = {path: c for path, c in per_file.items() if c["fail"] or c["error"]}
     if problem_files:
         lines += [f"### Files with failures or errors ({len(problem_files)})", "", "| file | pass | fail | error |", "|---|---|---|---|"]
-        lines += [f"| {path} | {c['pass']} | {c['fail']} | {c['error']} |" for path, c in sorted(problem_files.items(), key=lambda kv: (-(kv[1]['fail'] + kv[1]['error']), kv[0]))]
+        lines += [f"| {path} | {c['pass']} | {c['fail']} | {c['error']} |" for path, c in sorted(problem_files.items(), key=lambda kv: (-(kv[1]["fail"] + kv[1]["error"]), kv[0]))]
         lines.append("")
 
     if failures:
@@ -129,40 +148,65 @@ def summarize(report: Path, top: int) -> str:
     return "\n".join(lines)
 
 
+def _fit(items: list[str], budget: int, joiner: str) -> str:
+    """Join as many of ``items`` as fit in ``budget`` characters.
+
+    Items that do not fit are replaced by a note saying how many were left
+    out, so the text never ends mid-item.
+    """
+    placeholder = f"({len(items)} not listed)"
+    if budget <= len(placeholder):
+        return placeholder
+    shown = len(items)
+    while shown:
+        text = joiner.join(items[:shown])
+        note = f" (+{len(items) - shown} not listed)" if shown < len(items) else ""
+        if len(text) + len(note) <= budget:
+            return text + note
+        shown -= 1
+    return placeholder
+
+
 def notice(report: Path) -> str:
-    """One GitHub workflow command: totals plus the names of failing tests.
+    """One GitHub workflow command carrying what the run page should say.
 
     The full report is an artifact that only repository collaborators can
-    download. A notice annotation on the run page is visible to anyone.
+    download, and the job log needs a login even on a public repository.
+    A notice annotation is readable by anyone. Distinct error messages come
+    first because they say why; test names come second because they only
+    say where, and both give way whole when they do not fit.
     """
-    root = ET.parse(report).getroot()
-    cases = list(root.iter("testcase"))
-    totals = collections.Counter()
+    rows = _outcomes(report)
+    summary = _totals(rows)
+    sections = [summary]
+    budget = ANNOTATION_LIMIT - len(summary)
+
+    messages: collections.Counter = collections.Counter()
+    example: dict[str, str] = {}
     failed: list[str] = []
-    for case in cases:
-        path = _test_file(case.get("classname", ""))
-        if case.find("failure") is not None:
-            totals["fail"] += 1
-            failed.append(f"{path}::{case.get('name', '')}")
-        elif case.find("error") is not None:
-            totals["error"] += 1
-            failed.append(f"{path}::{case.get('name', '')}")
-        elif case.find("skipped") is not None:
-            totals["skip"] += 1
-        else:
-            totals["pass"] += 1
-    summary = f"pass {totals['pass']}, fail {totals['fail']}, error {totals['error']}, skip {totals['skip']} (total {sum(totals.values())})"
+    for path, name, outcome, message in rows:
+        if outcome not in ("fail", "error"):
+            continue
+        failed.append(_id(path, name))
+        key = _normalize(message) or "(no message)"
+        messages[key] += 1
+        example.setdefault(key, _id(path, name))
+
+    if messages:
+        lines: list[str] = []
+        for key, count in messages.most_common():
+            lines.append(f"x{count} {key[:200]} (e.g. {example[key]})")
+        text = _fit(lines, budget - len("Messages: "), "\n")
+        if not text.startswith("("):
+            sections.append("Messages: " + text)
+            budget -= len(text) + len("Messages: ") + 1
+
     if failed:
-        body = f"{summary}. Failed: " + ", ".join(failed)
-    else:
-        body = f"{summary}."
-    # GitHub truncates annotation messages; keep the list whole where it fits.
-    limit = 3800
-    if len(body) > limit:
-        shown = len(failed)
-        while shown and len(f"{summary}. Failed ({len(failed) - shown} not listed): " + ", ".join(failed[:shown])) > limit:
-            shown -= 1
-        body = f"{summary}. Failed ({len(failed) - shown} not listed): " + ", ".join(failed[:shown])
+        sections.append("Failed: " + _fit(failed, budget - len("Failed: "), ", "))
+
+    body = "\n".join(sections)
+    if len(sections) == 1:
+        body += "."
     return "::notice title=test results::" + body.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 
 

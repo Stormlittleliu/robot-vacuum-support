@@ -1,5 +1,7 @@
 # Dependencies needed to run the test suite but not the application.
-# pytest and httpx (required by fastapi.testclient) were previously only
-# present because the developer environment happened to have them.
+# pytest, httpx (required by fastapi.testclient) and inspect_ai (imported by
+# the evaluation package under eval/) were previously only present because
+# the developer environment happened to have them.
 pytest==9.2.0
 httpx==0.28.1
+inspect_ai==0.3.280

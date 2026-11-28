@@ -61,16 +61,37 @@ def test_failure_bucket_is_a_keyword_heuristic(tmp_path):
     assert "| other | 1 |" in result.stdout
 
 
-def test_notice_carries_totals_and_failing_test_names(tmp_path):
+def test_notice_carries_totals_messages_and_failing_test_names(tmp_path):
     result = run(write(tmp_path / "r.xml", REPORT), "--notice-only")
 
     assert result.returncode == 0, result.stderr
     line = result.stdout.strip()
     assert line.startswith("::notice title=test results::")
     assert "pass 2, fail 2, error 1, skip 1 (total 6)" in line
-    assert "tests/test_a.py::test_fail" in line
-    assert "tests/development-next/test_c.py::test_err" in line
+    # Identical messages are counted once, with one example each.
+    assert "Messages: x2 outputs/evidence.json missing (e.g. tests/test_a.py::test_fail)" in line
+    assert "x1 fixture blew up (e.g. tests/development-next/test_c.py::test_err)" in line
+    # Failing ids follow the order of the report.
+    assert "Failed: tests/test_a.py::test_fail, tests/development-next/test_c.py::test_err, tests/test_a.py::test_fail2" in line
     assert "\n" not in line
+
+
+def test_notice_shows_the_message_of_a_collection_error(tmp_path):
+    # pytest reports a module that fails to import as one case whose name is
+    # the module and whose classname is empty.
+    collection_error = (
+        '<testsuite name="pytest" tests="1">'
+        '<testcase classname="" name="tests.test_eval_selection">'
+        "<error message=\"ModuleNotFoundError: No module named 'inspect_ai'\">Traceback</error>"
+        "</testcase></testsuite>"
+    )
+    result = run(write(tmp_path / "collect.xml", collection_error), "--notice-only")
+
+    assert "pass 0, fail 0, error 1, skip 0 (total 1)" in result.stdout
+    assert "No module named 'inspect_ai'" in result.stdout
+    # The id is the module name pytest reported; there is no file to point at.
+    assert "Failed: tests.test_eval_selection\n" in result.stdout
+    assert "::tests.test_eval_selection" not in result.stdout
 
 
 def test_notice_truncates_a_long_failure_list_instead_of_being_cut_off(tmp_path):
