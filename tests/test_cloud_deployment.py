@@ -260,6 +260,17 @@ def test_container_files_are_separated_and_asset_safe():
         # Public-mode hardening is opt-in through these two include points.
         "include /etc/nginx/conf.d/http-extra/*.conf",
         "include /etc/nginx/conf.d/api-extra/*.conf",
+        # M4.1 rate limiting: per-IP zones, 429 status, SSE-safe connection cap.
+        "limit_req_zone $binary_remote_addr zone=api:10m",
+        "limit_req_zone $binary_remote_addr zone=admin:10m",
+        "limit_req_zone $binary_remote_addr zone=session:10m",
+        "limit_conn_zone $binary_remote_addr zone=conn:10m",
+        "limit_req_status 429",
+        "limit_conn_status 429",
+        "limit_req zone=api burst=20 nodelay",
+        "limit_conn conn 20",
+        "limit_req zone=admin burst=6 nodelay",
+        "limit_req zone=session burst=5 nodelay",
     ):
         assert marker in nginx
 
