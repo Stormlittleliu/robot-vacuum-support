@@ -44,6 +44,11 @@ services:
     # give Docker a little more room before SIGKILL so in-flight SSE can close.
     stop_grace_period: 30s
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   frontend:
     image: nginx:1.27-alpine
@@ -63,6 +68,11 @@ services:
     networks:
       - rvs-internal
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
 networks:
   rvs-internal:

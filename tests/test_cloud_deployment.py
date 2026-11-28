@@ -232,6 +232,9 @@ def test_container_files_are_separated_and_asset_safe():
     assert "/assets/models/bge-small-zh-v1.5:ro" in volumes
     assert "rvs-data:/data" in volumes
     assert services["backend"]["stop_grace_period"] == "30s"
+    # M1.3: both containers cap their logs so a long-running demo cannot fill /var/lib/docker.
+    assert services["backend"]["logging"]["options"] == {"max-size": "10m", "max-file": "3"}
+    assert services["frontend"]["logging"]["options"] == {"max-size": "10m", "max-file": "3"}
 
     dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     assert "FROM python:3.11" in dockerfile
