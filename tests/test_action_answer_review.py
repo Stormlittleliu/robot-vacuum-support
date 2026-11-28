@@ -16,12 +16,16 @@ from pathlib import Path
 
 import pytest
 
+from conftest import ACTION_ANSWER, skip_module_if_missing
+
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "outputs" / "action-state-answer-review-v1"
 RUN_ID = "asc-live-development-20261114-cdf5aac89d"
 DSH_JUDGE = ROOT.parent / "dsh-judge"
 NODE = "node"
 SMOKE = ROOT / "outputs" / "action-state-contract-smoke-20261114-3"
+
+skip_module_if_missing(*ACTION_ANSWER)
 
 
 def sha256_file(path: Path) -> str:

@@ -18,6 +18,8 @@ import unittest
 import uuid
 from pathlib import Path
 
+from conftest import DIAGNOSTIC_SCOPE, require
+
 ROOT = Path(__file__).resolve().parents[1]
 AFTER_SCRIPT = ROOT / "scripts" / "build_diagnostic_scope_after_review.py"
 BASE_SCRIPT = ROOT / "scripts" / "build_diagnostic_scope_review.py"
@@ -158,6 +160,7 @@ class AfterReviewBuilderTests(unittest.TestCase):
             )
 
     def test_baseline_three_turn_criteria_stay_byte_identical(self):
+        require(*DIAGNOSTIC_SCOPE)
         baseline_freeze = load_json(BASELINE_V2 / "freeze.json")
         for spec in base.CASE_SPECS:
             self.assertEqual(base.criteria_for(spec), baseline_freeze["rubric"][spec["id"]])

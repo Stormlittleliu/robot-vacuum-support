@@ -42,6 +42,8 @@ def test_preflight_rejects_identical_tokens_without_echo(tmp_path, monkeypatch):
         f"PUBLIC_PORT=18080\nRVS_ADMIN_TOKEN={shared}\nRVS_ACCESS_TOKEN={shared}\n",
         encoding="utf-8",
     )
+    # preflight checks file privacy on POSIX; tmp_path defaults to 0644 there.
+    env_file.chmod(0o600)
     monkeypatch.setattr(
         module,
         "_check_assets",
@@ -82,6 +84,7 @@ def test_preflight_accepts_distinct_tokens(tmp_path, monkeypatch):
         "RVS_ACCESS_TOKEN=access-test-token-value-0987654321\n",
         encoding="utf-8",
     )
+    env_file.chmod(0o600)
     monkeypatch.setattr(
         module,
         "_check_assets",

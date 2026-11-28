@@ -45,6 +45,7 @@ def test_ratio_is_six_recharge_and_six_breadth():
     }
 
 
+@pytest.mark.usefixtures("requires_knowledge")
 def test_all_six_documents_have_exact_quote_and_hash():
     suite, cases_doc = _load()
     texts, _ = rm.document_texts(suite)
@@ -58,6 +59,7 @@ def test_all_six_documents_have_exact_quote_and_hash():
         assert rm.norm_quote(evidence["quote"]) in rm.norm_quote(texts[evidence["file"]])
 
 
+@pytest.mark.usefixtures("requires_knowledge")
 def test_pdf_quote_exists_in_both_extraction_views():
     suite, _ = _load()
     pdf = "assets/knowledge/扫地机器人100问.pdf"
@@ -111,6 +113,7 @@ def test_missing_breadth_document_breaks_coverage(tmp_path):
     assert "breadth.documents.exactly_once" in result["errors"]
 
 
+@pytest.mark.usefixtures("requires_knowledge")
 def test_frozen_v1_hashes_are_preserved():
     suite, _ = _load()
     status = rm.frozen_v1_status(suite)

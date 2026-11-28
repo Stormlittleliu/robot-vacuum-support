@@ -154,6 +154,7 @@ def test_case_hash_matches_server_algorithm():
     assert CASE_HASHES[DEV_CASE] == server_case_hash(CASES[DEV_CASE])
 
 
+@pytest.mark.usefixtures("requires_run_snapshots")
 def test_binds_case_and_run_and_marks_historical(judge_client):
     client, root, _ = judge_client
     assert judge_for(client, RUN_A)["available"] is False
@@ -250,6 +251,7 @@ def test_error_partial_uncertain_and_missing_evidence_never_pass(judge_client):
     assert policy["reason"] == "missing_evidence"
 
 
+@pytest.mark.usefixtures("requires_run_snapshots")
 def test_malformed_and_path_traversal_are_rejected(judge_client):
     client, root, _ = judge_client
     malformed_dir = root / "judge_malformed"
@@ -285,6 +287,7 @@ def test_malformed_and_path_traversal_are_rejected(judge_client):
     assert direct.status_code in (400, 404, 422)
 
 
+@pytest.mark.usefixtures("requires_run_snapshots")
 def test_read_only_api_does_not_touch_human_record_dataset_or_judge_files(judge_client):
     client, root, store = judge_client
     judge_path = write_result(root, "judge_read_only", DEV_CASE, run_id=RUN_A)
@@ -327,6 +330,7 @@ def test_read_only_api_does_not_touch_human_record_dataset_or_judge_files(judge_
     assert loaded["runSnapshot"]["runId"] == RUN_A
 
 
+@pytest.mark.usefixtures("requires_run_snapshots")
 def test_multi_case_multi_run_overview_and_empty_state(judge_client):
     client, root, _ = judge_client
     health = client.get("/api/health").json()
@@ -472,6 +476,8 @@ def test_inspect_judge_scorer_is_separate_and_denominator_aware(tmp_path):
     assert pass_scores["robot_support_v1_structural"].metadata["score_kind"] == "program_checks"
     assert pass_scores["robot_support_v1_structural"].value in (0.0, 1.0)
 
+
+@pytest.mark.usefixtures("requires_run_snapshots")
 def test_run_binding_unresolved_and_evaluation_only_are_excluded(judge_client):
     client, root, _ = judge_client
     # Unresolved arbitration: displayed but not a trusted final score.
@@ -578,6 +584,7 @@ def test_newest_uses_provenance_completed_at_when_top_level_timestamps_absent(tm
     assert resolved["selected"]["judgeRunId"] == "aaa_newer"
 
 
+@pytest.mark.usefixtures("requires_run_snapshots")
 def test_quote_trust_verification_flags_fabricated_quotes(judge_client):
     client, root, _ = judge_client
     roles = [

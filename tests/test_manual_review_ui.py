@@ -280,6 +280,7 @@ def test_highlight_follows_clicked_case_and_late_save_cannot_steal_it(browser):
     assert saved_record["revision"] == 2
 
 
+@pytest.mark.usefixtures("requires_run_snapshots")
 def test_filter_scope_run_and_stale_detail_keep_selection_consistent(browser):
     cdp, store, _ = browser
     cdp.wait_js("window.__reviewSnapshot().rows === 32", label="32 development rows")

@@ -22,6 +22,7 @@ from eval import selection as selection_mod  # noqa: E402
 from eval import source_drift  # noqa: E402
 
 
+@pytest.mark.usefixtures("requires_selection")
 def test_real_selection_is_question_quality_filter_not_agent_score():
     manifest = selection_mod.build_selection()
     assert manifest["counts"]["dataset_development"] == 32
@@ -52,6 +53,7 @@ def test_selection_hash_is_deterministic():
     assert one["included_case_ids"] == two["included_case_ids"]
 
 
+@pytest.mark.usefixtures("requires_selection")
 def test_validate_manifest_fails_closed_on_case_hash_drift():
     manifest = selection_mod.build_selection()
     manifest["cases"][0]["case_hash"] = "0" * 64
@@ -60,6 +62,7 @@ def test_validate_manifest_fails_closed_on_case_hash_drift():
     assert "caseHash" in str(exc.value) or "case_hash" in str(exc.value)
 
 
+@pytest.mark.usefixtures("requires_knowledge", "requires_selection")
 def test_runner_resolves_both_review_status_and_manifest_paths():
     data = runner.load_dataset()
     selected, payload, manifest = runner._resolve_selection(

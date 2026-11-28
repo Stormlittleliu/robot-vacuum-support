@@ -54,7 +54,7 @@ def _faq_text(count: int = 10) -> str:
 
 
 @pytest.fixture()
-def private_index(tmp_path: Path, monkeypatch):
+def private_index(tmp_path: Path, monkeypatch, requires_knowledge):
     data = tmp_path / "data"
     workspace = tmp_path / "workspace"
     (data / "knowledge").mkdir(parents=True)

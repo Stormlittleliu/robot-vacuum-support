@@ -24,6 +24,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.usefixtures("requires_run_snapshots")
+
 ROOT = Path(__file__).resolve().parents[1]
 PORT = 8952
 CASE_A = "rsv1-dev-boundary-unknown-model-price-01"

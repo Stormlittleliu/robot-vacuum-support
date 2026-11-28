@@ -14,10 +14,14 @@ import json
 import unittest
 from pathlib import Path
 
+from conftest import DIAGNOSTIC_SCOPE, skip_module_if_missing
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "build_diagnostic_scope_review.py"
 WORKSPACE = ROOT / "outputs" / "diagnostic-scope-review-v2"
 V1 = ROOT / "outputs" / "action-state-answer-review-v1"
+
+skip_module_if_missing(*DIAGNOSTIC_SCOPE)
 
 spec = importlib.util.spec_from_file_location("build_diagnostic_scope_review", SCRIPT)
 build = importlib.util.module_from_spec(spec)

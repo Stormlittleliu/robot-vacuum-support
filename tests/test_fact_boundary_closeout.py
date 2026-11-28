@@ -11,6 +11,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
@@ -176,6 +178,7 @@ def test_boundary_correction_and_explicit_recovery():
     )
 
 
+@pytest.mark.usefixtures("requires_fact_boundary")
 def test_freeze_caps_and_scope():
     freeze = json.loads(
         (ROOT / "outputs" / "fact-boundary-closeout-v1" / "input-freeze.json").read_text(
@@ -190,6 +193,7 @@ def test_freeze_caps_and_scope():
     assert freeze["not_success_rate"] is True
 
 
+@pytest.mark.usefixtures("requires_fact_boundary")
 def test_residual_trace_is_source_linked_and_does_not_claim_fabrication():
     path = ROOT / "outputs" / "fact-boundary-closeout-v1" / "residual-trace.json"
     trace = json.loads(path.read_text(encoding="utf-8"))

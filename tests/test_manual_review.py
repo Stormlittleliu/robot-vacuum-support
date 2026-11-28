@@ -49,7 +49,7 @@ def file_hashes() -> dict[str, str]:
 
 
 @pytest.fixture
-def client(tmp_path):
+def client(tmp_path, requires_run_snapshots):
     store = tmp_path / "reviews"
     results = tmp_path / "results"
     results.mkdir()
