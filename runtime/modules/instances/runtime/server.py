@@ -12,14 +12,16 @@ import json
 import mimetypes
 import os
 import queue
+import re
 import threading
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 try:
@@ -45,12 +47,16 @@ try:
         valid_session_id,
     )
     from .worker import (
+        MAX_WORKERS,
         ApprovalGone,
         SessionBusy,
         SessionCancelled,
         SessionCapacity,
         SessionManager,
     )
+    from .audit import AuditLog
+    from .http_obs import RequestLogMiddleware, get_request_id
+    from .metrics import PROMETHEUS_CONTENT_TYPE, MetricsRegistry
     from .handoff import (
         DEFAULT_OPERATOR,
         HandoffConflict,
@@ -84,12 +90,16 @@ except ImportError:  # artifact runtime is flat (server/store/worker on sys.path
         valid_session_id,
     )
     from worker import (  # type: ignore
+        MAX_WORKERS,
         ApprovalGone,
         SessionBusy,
         SessionCancelled,
         SessionCapacity,
         SessionManager,
     )
+    from audit import AuditLog  # type: ignore
+    from http_obs import RequestLogMiddleware, get_request_id  # type: ignore
+    from metrics import PROMETHEUS_CONTENT_TYPE, MetricsRegistry  # type: ignore
     from handoff import (  # type: ignore
         DEFAULT_OPERATOR,
         HandoffConflict,
@@ -559,8 +569,42 @@ def create_app(config) -> FastAPI:
     store = SessionStore(config)
     manager = SessionManager(config, store)
 
+    # M3 telemetry: process-local metrics + append-only audit under the /data
+    # volume (C3: backups pick it up automatically). Both are best-effort: a
+    # telemetry failure must never break a request.
+    metrics = MetricsRegistry()
+    # Real InstanceConfig exposes data_root; test configs only expose storage_root.
+    audit_root = getattr(config, "data_root", None)
+    if audit_root is None:
+        storage_root = getattr(config, "storage_root", None)
+        audit_root = (Path(storage_root) / "data") if storage_root is not None else Path(".")
+    audit = AuditLog(audit_root)
+    try:
+        metrics.set_build_info(
+            instance_id=str(getattr(config, "instance_id", "") or ""),
+            artifact_id=str(getattr(config, "artifact_id", "") or ""),
+            version=str(getattr(config, "version", "") or ""),
+            git_sha=str(os.getenv("RVS_GIT_SHA", "") or "unknown"),
+        )
+    except Exception:  # noqa: BLE001 - telemetry must not block startup
+        pass
+
+    def _audit_safe(**event: Any) -> None:
+        try:
+            audit.emit(**event)
+        except Exception:  # noqa: BLE001 - best effort
+            pass
+
     @asynccontextmanager
     async def lifespan(_app):
+        _audit_safe(
+            actor_type="system",
+            actor_id="instance",
+            action="instance_start",
+            object_type="instance",
+            object_id=str(getattr(config, "instance_id", "") or ""),
+            extra={"artifact_id": str(getattr(config, "artifact_id", "") or "")},
+        )
         yield
         manager.close_all()
 
@@ -589,6 +633,68 @@ def create_app(config) -> FastAPI:
     app.state.manager = manager
     handoff = HumanHandoffStore(store)
     app.state.handoff = handoff
+    app.state.metrics = metrics
+    app.state.audit = audit
+
+    _SESSION_PATH = re.compile(r"^/api(?:/v1)?/sessions/([^/]+)")
+
+    def _route_label(path: str) -> str:
+        """Keep metric label cardinality bounded (session ids are unbounded)."""
+        return re.sub(r"/sessions/[^/]+", "/sessions/{session_id}", path)
+
+    def _record_turn(result: str, usage: Any, duration_ms: float | None = None) -> None:
+        """M3.2: one call per finished turn; token/request counts from usage."""
+        try:
+            metrics.inc("rvs_turns_total", result=result)
+            if duration_ms is not None:
+                metrics.observe(
+                    "rvs_turn_duration_seconds",
+                    max(0.0, duration_ms / 1000.0),
+                    result=result,
+                )
+            if not isinstance(usage, dict):
+                return
+            by_layer = usage.get("by_layer")
+            if not isinstance(by_layer, dict):
+                return
+            for layer, row in by_layer.items():
+                if not isinstance(row, dict):
+                    continue
+                for kind, key in (("input", "input_tokens"), ("output", "output_tokens")):
+                    value = row.get(key)
+                    if isinstance(value, (int, float)):
+                        metrics.inc(
+                            "rvs_model_tokens_total",
+                            int(value),
+                            layer=str(layer),
+                            kind=kind,
+                        )
+                requests = row.get("requests")
+                if isinstance(requests, (int, float)):
+                    models = row.get("models") or ["unknown"]
+                    model = str(models[0]) if models else "unknown"
+                    metrics.inc(
+                        "rvs_model_requests_total",
+                        int(requests),
+                        layer=str(layer),
+                        model=model,
+                    )
+        except Exception:  # noqa: BLE001 - telemetry must not affect turns
+            pass
+
+    def _request_id_of(request: Request) -> str | None:
+        return getattr(request.state, "rvs_request_id", None) or request.headers.get(
+            "X-Request-Id"
+        )
+
+    def _set_subject(request: Request, kind: str, ident: str) -> None:
+        request.state.rvs_subject_kind = kind
+        request.state.rvs_subject_id = ident
+
+    def _client_ip_of(request: Request) -> str | None:
+        return request.headers.get("x-real-ip") or (
+            request.client.host if request.client else None
+        )
 
     allowed_origins = allowed_origins_from_env()
     if allowed_origins:
@@ -619,6 +725,10 @@ def create_app(config) -> FastAPI:
         if method == "OPTIONS":
             return await call_next(request)
 
+        session_match = _SESSION_PATH.match(path)
+        if session_match:
+            request.state.rvs_session_id = session_match.group(1)
+
         is_admin_api = _is_admin_api(path)
         is_admin_page = path in {"/admin", "/admin.html"}
         is_public_api = path in {
@@ -636,6 +746,8 @@ def create_app(config) -> FastAPI:
             "/api/v1/instance",
         }
         is_api = path.startswith("/api/")
+        client_ip = _client_ip_of(request)
+        request_id = _request_id_of(request)
 
         if is_admin_page:
             if not _admin_enabled(config):
@@ -654,10 +766,32 @@ def create_app(config) -> FastAPI:
                     "管理后台仅在本机 loopback 绑定时可用；远程部署请配置 RVS_ADMIN_TOKEN",
                 )
             if configured_token(ADMIN_TOKEN_ENV) and not _admin_has_valid_token(request):
+                _audit_safe(
+                    actor_type="anonymous",
+                    actor_id="anonymous",
+                    action="admin_auth",
+                    object_type="admin",
+                    object_id=path,
+                    result="denied",
+                    request_id=request_id,
+                    client_ip=client_ip,
+                )
                 return _auth_error(
                     401,
                     "admin_unauthorized",
                     "需要有效的人工后台 Bearer token",
+                )
+            if configured_token(ADMIN_TOKEN_ENV):
+                _set_subject(request, "admin", "shared-admin")
+                _audit_safe(
+                    actor_type="admin",
+                    actor_id="shared-admin",
+                    action="admin_auth",
+                    object_type="admin",
+                    object_id=path,
+                    result="ok",
+                    request_id=request_id,
+                    client_ip=client_ip,
                 )
             if method in {"POST", "PUT", "PATCH", "DELETE"}:
                 if not _same_origin(request):
@@ -668,11 +802,25 @@ def create_app(config) -> FastAPI:
 
         if is_api and not is_public_api:
             if not _access_has_valid_token(request):
+                _audit_safe(
+                    actor_type="anonymous",
+                    actor_id="anonymous",
+                    action="access_auth",
+                    object_type="session_api",
+                    object_id=path,
+                    result="denied",
+                    request_id=request_id,
+                    client_ip=client_ip,
+                )
                 return _auth_error(
                     401,
                     "access_unauthorized",
                     "需要有效的访问 Bearer token（或同名 Cookie）",
                 )
+            if configured_token(ACCESS_TOKEN_ENV):
+                _set_subject(request, "user", "shared-access")
+            else:
+                _set_subject(request, "anonymous", "open")
             if method in {"POST", "PUT", "PATCH", "DELETE"} and not _same_origin(request):
                 return _auth_error(403, "origin_rejected", "写入请求 Origin 不在允许列表")
         return await call_next(request)
@@ -796,12 +944,16 @@ def create_app(config) -> FastAPI:
         summary="创建会话",
         response_model=CreatedSession,
     )
-    def create_session(body: CreateSession | None = None):
+    def create_session(request: Request, body: CreateSession | None = None):
         workflow = (body.workflow if body else None) or config.default_workflow
         workflows = list(config.workflows)
         if workflow and workflows and workflow not in workflows:
             _error(422, "unknown_workflow", f"未知工作流：{workflow}")
         metadata = store.create(workflow=workflow)
+        try:
+            metrics.inc("rvs_sessions_total")
+        except Exception:  # noqa: BLE001
+            pass
         return {**metadata, "workspace": str(store.workspace_path(metadata["session_id"]))}
 
     @dual(
@@ -1101,7 +1253,7 @@ def create_app(config) -> FastAPI:
         summary="接手工单",
         response_model=AdminActionResult,
     )
-    def admin_accept_handoff(session_id: str):
+    def admin_accept_handoff(session_id: str, request: Request):
         try:
             store.get(session_id)
             result = handoff.accept(session_id)
@@ -1109,6 +1261,17 @@ def create_app(config) -> FastAPI:
             raise
         except Exception as exc:  # noqa: BLE001
             _map_handoff_exception(exc)
+        _audit_safe(
+            actor_type="admin",
+            actor_id="shared-admin",
+            action="admin_write",
+            object_type="handoff",
+            object_id=session_id,
+            result="ok",
+            request_id=_request_id_of(request),
+            client_ip=_client_ip_of(request),
+            extra={"change": "accept", "changed": bool(result.get("changed"))},
+        )
         return {
             "ok": True,
             "ticket": admin_ticket_view(result["ticket"]),
@@ -1122,7 +1285,7 @@ def create_app(config) -> FastAPI:
         summary="人工回复（request_id 幂等）",
         response_model=AdminActionResult,
     )
-    def admin_reply_handoff(session_id: str, body: AdminReplyBody):
+    def admin_reply_handoff(session_id: str, body: AdminReplyBody, request: Request):
         try:
             store.get(session_id)
             result = handoff.reply(
@@ -1134,6 +1297,17 @@ def create_app(config) -> FastAPI:
             raise
         except Exception as exc:  # noqa: BLE001
             _map_handoff_exception(exc)
+        _audit_safe(
+            actor_type="admin",
+            actor_id="shared-admin",
+            action="admin_write",
+            object_type="handoff",
+            object_id=session_id,
+            result="ok",
+            request_id=_request_id_of(request),
+            client_ip=_client_ip_of(request),
+            extra={"change": "reply", "duplicate": bool(result.get("duplicate"))},
+        )
         return {
             "ok": True,
             "ticket": admin_ticket_view(result["ticket"]),
@@ -1148,7 +1322,7 @@ def create_app(config) -> FastAPI:
         summary="结案并恢复机器人（request_id 幂等）",
         response_model=AdminActionResult,
     )
-    def admin_close_handoff(session_id: str, body: AdminCloseBody | None = None):
+    def admin_close_handoff(session_id: str, request: Request, body: AdminCloseBody | None = None):
         try:
             store.get(session_id)
             result = handoff.close(
@@ -1160,6 +1334,17 @@ def create_app(config) -> FastAPI:
             raise
         except Exception as exc:  # noqa: BLE001
             _map_handoff_exception(exc)
+        _audit_safe(
+            actor_type="admin",
+            actor_id="shared-admin",
+            action="admin_write",
+            object_type="handoff",
+            object_id=session_id,
+            result="ok",
+            request_id=_request_id_of(request),
+            client_ip=_client_ip_of(request),
+            extra={"change": "close", "duplicate": bool(result.get("duplicate"))},
+        )
         return {
             "ok": True,
             "ticket": admin_ticket_view(result["ticket"]),
@@ -1251,6 +1436,8 @@ def create_app(config) -> FastAPI:
             prepared = None
             support_payload = None
             retrieval = None
+            usage_payload = None
+            turn_started = time.perf_counter()
             ctx_cm = latency.bind_context(**ctx) if latency is not None else None
             if ctx_cm is not None:
                 ctx_cm.__enter__()
@@ -1400,6 +1587,11 @@ def create_app(config) -> FastAPI:
                             **observable,
                         }
                     )
+                _record_turn(
+                    "interrupted" if interrupted else "completed",
+                    usage_payload,
+                    (time.perf_counter() - turn_started) * 1000.0,
+                )
             except SessionCancelled:
                 # The SSE client went away. The worker was terminated and its
                 # busy slot released; close out any pending support state so a
@@ -1416,6 +1608,11 @@ def create_app(config) -> FastAPI:
                         )
                     except Exception:  # noqa: BLE001 - best effort on disconnect
                         pass
+                _record_turn(
+                    "cancelled",
+                    None,
+                    (time.perf_counter() - turn_started) * 1000.0,
+                )
             except Exception as exc:  # noqa: BLE001 - delivered through SSE
                 # Keep the user/approval evidence and add an explicit error row.
                 # Provider/model text is reduced to a safe, typed message; never
@@ -1460,6 +1657,11 @@ def create_app(config) -> FastAPI:
                         "support": support_payload,
                         "retrieval": retrieval,
                     }
+                )
+                _record_turn(
+                    "error",
+                    None,
+                    (time.perf_counter() - turn_started) * 1000.0,
                 )
             finally:
                 if not handed_to_manager:
@@ -1690,6 +1892,93 @@ def create_app(config) -> FastAPI:
             _map_exception(exc)
         return FileResponse(target, filename=target.name)
 
+    # ------------------------------------------------------------ telemetry
+    # M3: internal-only endpoint (nginx 127.0.0.1:8083 proxies here; the public
+    # server returns 404 for /internal/metrics and /api/metrics).
+    @app.get("/internal/metrics", include_in_schema=False)
+    def internal_metrics():
+        try:
+            metrics.set_gauge("rvs_workers_active", manager.live_count())
+            metrics.set_gauge("rvs_workers_capacity", MAX_WORKERS)
+            sessions = store.list()
+            metrics.set_gauge(
+                "rvs_sessions_active",
+                sum(1 for item in sessions if str(item.get("status")) == "active"),
+            )
+            ticket_counts: dict[str, int] = {}
+            for item in sessions:
+                session_id = str(item.get("session_id") or "")
+                if not session_id:
+                    continue
+                try:
+                    ticket = handoff.current(session_id)
+                except Exception:  # noqa: BLE001
+                    continue
+                if ticket:
+                    status = str(ticket.get("status") or "unknown")
+                    ticket_counts[status] = ticket_counts.get(status, 0) + 1
+            for status, count in ticket_counts.items():
+                metrics.set_gauge("rvs_handoff_tickets", count, status=status)
+        except Exception:  # noqa: BLE001 - metrics must not fail the scrape
+            pass
+        return PlainTextResponse(metrics.render(), media_type=PROMETHEUS_CONTENT_TYPE)
+
+    # M3: request log/id + HTTP metrics middleware. Added last so it is the
+    # outermost layer: it sees the final status of security_guard responses and
+    # covers the whole SSE stream.
+    _in_flight = {"value": 0}
+    _sse_active = {"value": 0}
+
+    def _on_start(scope: dict) -> None:
+        _in_flight["value"] += 1
+        metrics.set_gauge("rvs_http_in_flight_requests", _in_flight["value"])
+        if scope.get("method", "").upper() == "POST" and str(
+            scope.get("path", "")
+        ).endswith("/messages"):
+            _sse_active["value"] += 1
+            metrics.set_gauge("rvs_sse_streams_active", _sse_active["value"])
+
+    def _on_record(record: dict) -> None:
+        _in_flight["value"] = max(0, _in_flight["value"] - 1)
+        metrics.set_gauge("rvs_http_in_flight_requests", _in_flight["value"])
+        if str(record.get("path", "")).endswith("/messages") and record.get(
+            "method"
+        ) == "POST":
+            _sse_active["value"] = max(0, _sse_active["value"] - 1)
+            metrics.set_gauge("rvs_sse_streams_active", _sse_active["value"])
+        try:
+            metrics.inc(
+                "rvs_http_requests_total",
+                method=str(record.get("method") or ""),
+                route=_route_label(str(record.get("path") or "")),
+                status=str(record.get("status")),
+            )
+            metrics.observe(
+                "rvs_http_request_duration_seconds",
+                float(record.get("duration_ms") or 0.0) / 1000.0,
+                method=str(record.get("method") or ""),
+                route=_route_label(str(record.get("path") or "")),
+            )
+        except Exception:  # noqa: BLE001 - metrics must not affect requests
+            pass
+
+    def _record_enricher(scope: dict) -> dict:
+        state = scope.get("state") or {}
+        return {
+            "subject_kind": state.get("rvs_subject_kind"),
+            "subject_id": state.get("rvs_subject_id"),
+            "session_id": state.get("rvs_session_id"),
+        }
+
+    app.add_middleware(
+        RequestLogMiddleware,
+        on_start=_on_start,
+        on_record=_on_record,
+        record_enricher=_record_enricher,
+        trust_proxy_headers=str(os.getenv("RVS_TRUST_PROXY_HEADERS", "") or "").lower()
+        in {"1", "true", "yes", "on"},
+    )
+
     # ------------------------------------------------------------ product UI
     # A separated docker deployment sets RVS_SERVE_STATIC=false and nginx
     # serves product_ui.  The default keeps the historical same-process UI.
@@ -1762,6 +2051,7 @@ def main() -> None:
         port=config.port,
         workers=1,
         timeout_graceful_shutdown=10,
+        access_log=False,
     )
 
 

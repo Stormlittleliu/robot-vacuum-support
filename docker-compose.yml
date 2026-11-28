@@ -28,6 +28,9 @@ services:
       RVS_ADMIN_TOKEN: "${RVS_ADMIN_TOKEN:?RVS_ADMIN_TOKEN is required}"
       RVS_ACCESS_TOKEN: "${RVS_ACCESS_TOKEN:?RVS_ACCESS_TOKEN is required}"
       RVS_ALLOWED_ORIGINS: "${RVS_ALLOWED_ORIGINS:-}"
+      # M3: backend sits behind nginx on the internal network; trust its
+      # X-Real-IP for request logs/audit. It never bypasses authentication.
+      RVS_TRUST_PROXY_HEADERS: "1"
       DEEPSEEK_API_KEY: "${DEEPSEEK_API_KEY:-}"
     volumes:
       # Read-only local assets. Restore them from the trusted backup first.
@@ -57,6 +60,8 @@ services:
         condition: service_healthy
     ports:
       - "${PUBLIC_PORT:-8080}:8080"
+      # M3: metrics only on the host loopback; the public server never routes it.
+      - "127.0.0.1:8083:8083"
     volumes:
       - ./product_ui:/usr/share/nginx/html:ro
       - ./deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro

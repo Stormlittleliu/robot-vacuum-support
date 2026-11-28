@@ -224,7 +224,8 @@ def test_container_files_are_separated_and_asset_safe():
     assert set(services) == {"backend", "frontend"}
     assert "ports" not in services["backend"]
     assert services["backend"]["expose"] == ["8000"]
-    assert len(services["frontend"]["ports"]) == 1
+    assert len(services["frontend"]["ports"]) == 2
+    assert "127.0.0.1:8083:8083" in services["frontend"]["ports"]
     assert services["backend"]["environment"]["RVS_SERVE_STATIC"] == "false"
     assert ":?" in services["backend"]["environment"]["RVS_ADMIN_TOKEN"]
     assert ":?" in services["backend"]["environment"]["RVS_ACCESS_TOKEN"]
@@ -271,6 +272,13 @@ def test_container_files_are_separated_and_asset_safe():
         "limit_conn conn 20",
         "limit_req zone=admin burst=6 nodelay",
         "limit_req zone=session burst=5 nodelay",
+        # M3: request-id shared by nginx/backend/audit, metrics never public.
+        "log_format rvs",
+        "access_log /var/log/nginx/access.log rvs",
+        "proxy_set_header X-Request-Id $request_id",
+        "location = /api/metrics",
+        "location = /internal/metrics",
+        "listen 127.0.0.1:8083",
     ):
         assert marker in nginx
 
@@ -366,3 +374,39 @@ def test_generated_serve_entry_uses_one_uvicorn_worker():
 
     assert "workers=1" in SERVICE_ENTRY
     assert "timeout_graceful_shutdown=10" in SERVICE_ENTRY
+
+
+def test_internal_metrics_endpoint_exposes_frozen_names(client):
+    _app, api = client
+    response = api.get("/internal/metrics")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/plain")
+    text = response.text
+    for name in (
+        "rvs_http_requests_total",
+        "rvs_turns_total",
+        "rvs_model_tokens_total",
+        "rvs_build_info",
+    ):
+        assert name in text
+    # Only nginx proxies the internal endpoint; the app has no /api alias. An
+    # unauthenticated /api/metrics is rejected by the auth guard (401) or 404
+    # once authenticated; the public 404 guarantee is enforced by nginx.conf.
+    assert api.get("/api/metrics").status_code in {401, 404}
+
+
+def test_auth_failure_is_audited(client, tmp_path):
+    _app, api = client
+    bad = api.get("/api/admin/handoff?status=all", headers={"Authorization": "Bearer wrong"})
+    assert bad.status_code == 401
+    audit_file = tmp_path / "data" / "audit" / "audit.jsonl"
+    assert audit_file.is_file()
+    events = [
+        json.loads(line)
+        for line in audit_file.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert any(
+        event["action"] == "admin_auth" and event["result"] == "denied"
+        for event in events
+    )
