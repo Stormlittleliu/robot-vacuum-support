@@ -18,6 +18,13 @@ from typing import Any
 SESSION_SCHEMA_VERSION = 1
 _SID_RE = re.compile(r"[A-Za-z0-9_-]{1,80}")
 
+#: Env var naming the effective owner of sessions created before ownership
+#: existed.  Those sessions have no ``owner_user`` field; they must stay
+#: readable by exactly one deployment-level identity instead of becoming
+#: invisible to everyone after ownership is enabled.
+LEGACY_OWNER_ENV = "RVS_LEGACY_OWNER"
+DEFAULT_LEGACY_OWNER = "legacy-access"
+
 
 class SessionStoreError(RuntimeError):
     pass
@@ -39,6 +46,39 @@ def valid_session_id(session_id: str) -> bool:
     return bool(_SID_RE.fullmatch(str(session_id or "")))
 
 
+def legacy_owner_from_env() -> str:
+    """Effective legacy owner: ``RVS_LEGACY_OWNER`` or the safe default."""
+    value = str(os.getenv(LEGACY_OWNER_ENV, "") or "").strip()
+    return value or DEFAULT_LEGACY_OWNER
+
+
+def _owner_name(value: Any) -> str:
+    """Normalise one owner value; missing / null / blank means "no owner"."""
+    return str(value).strip() if value is not None else ""
+
+
+def visible_to(
+    metadata: dict[str, Any] | None,
+    owner_user: str | None,
+    legacy_owner: str = DEFAULT_LEGACY_OWNER,
+) -> bool:
+    """Pure ownership predicate (no I/O, no mutation).
+
+    ``owner_user is None`` is the admin/system view and sees everything.  Any
+    explicit viewer sees a session when the recorded owner matches, or when the
+    session predates ownership (owner empty) and the viewer *is* the configured
+    legacy owner.  An empty ``legacy_owner`` never grants access.
+    """
+    if owner_user is None:
+        return True
+    owner = _owner_name((metadata or {}).get("owner_user"))
+    viewer = _owner_name(owner_user)
+    if owner:
+        return owner == viewer
+    expected = _owner_name(legacy_owner)
+    return bool(expected) and viewer == expected
+
+
 class SessionStore:
     def __init__(self, config):
         self.instance_id = str(config.instance_id)
@@ -46,6 +86,9 @@ class SessionStore:
         self.scenario = str(config.scenario)
         self.root = Path(getattr(config, "sessions_root", Path(config.storage_root) / "sessions"))
         self.root.mkdir(parents=True, exist_ok=True)
+        # Resolved once per store so one request path cannot mix two owners when
+        # the process environment changes mid-flight.
+        self.legacy_owner = legacy_owner_from_env()
         self._lock = threading.RLock()
         self._session_locks: dict[str, threading.RLock] = {}
 
@@ -113,7 +156,15 @@ class SessionStore:
             raise SessionNotFound("会话不存在")
         return self._validate_binding(metadata)
 
-    def list(self) -> list[dict[str, Any]]:
+    def list(self, owner_user: str | None = None) -> list[dict[str, Any]]:
+        """List sessions, newest ``updated_at`` first.
+
+        ``owner_user is None`` keeps the historical admin/system behaviour and
+        returns every session bound to this instance.  An explicit viewer only
+        gets sessions they own plus legacy sessions (no recorded owner) when
+        that viewer is the configured legacy owner.  No ownership check is
+        written to disk here; filtering is read-only.
+        """
         rows: list[dict[str, Any]] = []
         if not self.root.is_dir():
             return rows
@@ -127,13 +178,20 @@ class SessionStore:
                 self._validate_binding(metadata)
             except SessionBindingError:
                 continue
+            if not self.visible_to(metadata, owner_user):
+                continue
             metadata["session_id"] = directory.name
             metadata["workspace"] = str(directory / "workspace")
             rows.append(metadata)
         rows.sort(key=lambda item: float(item.get("updated_at") or 0), reverse=True)
         return rows
 
-    def create(self, workflow: str | None = None) -> dict[str, Any]:
+    def create(self, workflow: str | None = None, owner_user: str | None = None) -> dict[str, Any]:
+        """Create a session; ``owner_user`` is optional for old callers.
+
+        ``owner_user=None`` keeps the historical signature working and records a
+        null owner, which later counts as a legacy session.
+        """
         session_id = "s-" + uuid.uuid4().hex[:16]
         now = time.time()
         metadata = {
@@ -143,6 +201,7 @@ class SessionStore:
             "artifact_id": self.artifact_id,
             "scenario": self.scenario,
             "workflow": workflow,
+            "owner_user": owner_user,
             "status": "active",
             "created_at": now,
             "updated_at": now,
@@ -172,6 +231,45 @@ class SessionStore:
         if metadata.get("status") == "ended":
             raise SessionEnded("会话已结束，请先重新打开")
         return metadata
+
+    # ------------------------------------------------------------ ownership
+    def visible_to(self, metadata: dict[str, Any] | None, owner_user: str | None) -> bool:
+        """Ownership predicate bound to this instance's legacy owner."""
+        return visible_to(metadata, owner_user, self.legacy_owner)
+
+    def owner_of(self, session_id: str) -> str:
+        """Read one session's owner.
+
+        Missing / invalid sessions and legacy sessions both read as ``""``.
+        This is a convenience lookup only: it never authorises a request.
+        """
+        if not valid_session_id(session_id):
+            return ""
+        metadata = self.read_metadata(session_id)
+        return _owner_name((metadata or {}).get("owner_user"))
+
+    def set_owner(
+        self,
+        session_id: str,
+        owner_user: str | None,
+        *,
+        allow_missing: bool = False,
+    ) -> dict[str, Any]:
+        """Backfill ownership without bumping ``updated_at``.
+
+        Used once per legacy session when it is first claimed; callers keep the
+        existing ordering of the session list.  With ``allow_missing`` a race
+        against session deletion returns ``{}`` instead of raising.
+        """
+        with self._lock_for(session_id):
+            try:
+                metadata = self.get(session_id)
+            except SessionNotFound:
+                if allow_missing:
+                    return {}
+                raise
+            metadata["owner_user"] = owner_user
+            return self._write_metadata(session_id, metadata)
 
     # ------------------------------------------------------------ support state
     def load_support_state(self, session_id: str) -> dict[str, Any] | None:

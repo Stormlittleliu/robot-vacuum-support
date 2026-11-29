@@ -109,13 +109,20 @@ Invoke-RestMethod http://127.0.0.1:8902/api/instance
 - **未配置 `RVS_ADMIN_TOKEN`（兼容本机模式）**：管理 API/页面仅当实例绑定 `127.0.0.1 / ::1 / localhost` 时开放，`0.0.0.0` 等远程绑定直接 403；不信任 `Host`/`Forwarded`。
 - **配置 `RVS_ADMIN_TOKEN`（云/远程模式）**：管理 API 要求 `Authorization: Bearer <token>`，constant-time 比较；后台页面是公开登录壳，管理员在页面输入 token 后仅存 `sessionStorage`，不进 URL/localStorage，所有管理数据请求都带 Bearer。
 
-管理写入始终要求 `application/json` 和允许的 `Origin`（本机无 `Origin` 的 API 调用允许）；跨域只认显式 `RVS_ALLOWED_ORIGINS` 白名单，同源反代可用。普通会话 API 在公开部署设置 `RVS_ACCESS_TOKEN` 后要求用户 Bearer/Cookie；这是**单租户共享门禁**，不是多用户隔离。页面文本全部按纯文本渲染。
+管理写入始终要求 `application/json` 和允许的 `Origin`（本机无 `Origin` 的 API 调用允许）；跨域只认显式 `RVS_ALLOWED_ORIGINS` 白名单，同源反代可用。普通会话 API 在公开部署设置 `RVS_ACCESS_TOKEN` 后要求用户 Bearer/Cookie；这是**单租户共享门禁**，不是多用户隔离（M4.3 起改用每用户 token 做按主体隔离，见 [docs/security-users.md](docs/security-users.md)）。页面文本全部按纯文本渲染。
 
 ## 云部署与前后端分离（Docker）
 
 `Dockerfile`、`docker-compose.yml`、`.dockerignore`、`deploy/nginx.conf`、`docker/entrypoint.py` 和 `.env.docker.example` 提供单租户本地可部署交付：backend 为 Python 3.11 非 root、只在内部网络；nginx 是唯一公开端口并独立 serve `product_ui`；`RVS_SERVE_STATIC=false` 关闭 backend 静态托管。entrypoint 启动时复用现有 `build_project` 在可写 `/data` 构建 artifact，资产（知识/模型/索引）只读挂载，镜像不含它们和密钥/outputs。SSE 经 nginx 关闭 buffer/缓存并使用长超时。
 
 完整步骤、token 生成（文档只放占位值）、资产挂载、CORS、日志/恢复和限制见 [docs/deployment.md](docs/deployment.md)。部署前可运行 `python scripts/docker_deploy.py preflight --env-file .env.docker`；隔离 smoke 用独立 project/端口/卷，脚本不打印 token。Windows 上连接已有无头 WSL2 Engine、不启动 Desktop/daemon 的做法、路径与命名隔离见 [docs/headless-migration.md](docs/headless-migration.md)。**注意是单租户**：`RVS_ACCESS_TOKEN` 是共享访问门禁，不提供按访客的会话所有权；公开部署必须设置它，管理 token 必须另设。没有云服务器凭据，因此交付的是本地可部署文件与本地验证结果，不声称线上已部署。
+
+### 入口安全、用户与会话隔离（M4）
+
+- **4.1 nginx 限流**：`deploy/nginx.conf` 按真实客户端 IP 分 `api` / `admin` / `session` 三个 `limit_req` 区并限制并发连接（`conn`），超限返回 **429**；`/api/metrics`、`/internal/metrics` 对外 404，Prometheus 文本只在上游回环 `127.0.0.1:8083` 取（`rvsctl metrics`）。
+- **4.2 认证失败封禁**：认证失败按 IP 计数（`RVS_AUTH_FAIL_LIMIT/WINDOW/BAN`，生产 compose 设 `RVS_TRUST_PROXY_HEADERS=1` 才按真实客户端 IP 统计），封禁期内直接 429 `too_many_auth_failures` 并带 `Retry-After`；该拒绝计入 `rvs_rate_limited_total{zone="auth_fail"}` 与 `rate_limited` 审计。
+- **4.3 用户与会话隔离**：用户主体由管理 API 管理（`rvsctl user list/add/revoke/rotate`），每用户独立 token、可过期可吊销；A 用户看不到 B 用户的会话，猜会话 id 得 **404**（不泄露存在性）；M4.3 之前的历史会话归 `RVS_LEGACY_OWNER` 指定的 legacy 主体。共享 `RVS_ACCESS_TOKEN` 只在迁移窗口保留。
+- 生命周期、一次性 token 的交付方式、管理员/用户 token 轮换、legacy 主体迁移、审计与指标关注点见 [docs/security-users.md](docs/security-users.md)。
 
 ## Demo 与案例
 
@@ -194,7 +201,7 @@ robot-vacuum-support/
 - 检索来源只做本轮证据存在性映射，不声称引用语义一定正确；空检索/错误/超时/冲突会显式提示。引用检查主要是来源存在/被回传，不声称语义正确率或逐 claim 蕴含。
 - PDF 修复只覆盖当前 6 份资料的编号结构；扫描版 PDF/OCR、无编号结构的 PDF 未覆盖。
 - 转人工摘要只在本地整理，不生成外部工单；复制/下载不等于操作系统剪贴板审计。
-- 云部署是单租户：访问 token 是共享门禁，不做多用户账号/会话所有权；持有同一 token 的访客可互看该实例会话。
+- 云部署仍是单实例：M4.3 起用户由管理员发放（`rvsctl user`）、可过期可吊销，会话按主体隔离，A/B 互不可见、猜 id 得 404；不支持自助注册、改密、多管理员或细粒度角色。迁移窗口内共享 `RVS_ACCESS_TOKEN` 仍是"持同一 token 可见同一批会话"的兜底门禁。
 - 没有云服务器/域名/证书凭据，未做真实线上部署或生产 SLA 验证；Docker 本地 build 受网络限制时如实记录为阻塞。
 - 12 案结构验收的冻结预期未改；最终 artifact 本轮为 11 `passed_structural` / 1 `failed_structural`（`ml-recharge-normal-closure` 第二轮 `retrieval_attempted=false`）。此前同样失败过、本轮结构通过的 `ml-suction-correction-third-party` 不据此写成缺陷已修复；单次运行不是成功率。
 - 本仓库不包含父工作区计划、构建产物、运行会话、人工审核原文和未授权资料；历史文档中的 `outputs/...` 链接表示本地证据位置。

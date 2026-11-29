@@ -124,7 +124,7 @@ python scripts/docker_deploy.py down --env-file .env.docker --project rvssmoke
 - 写请求（POST/PUT/PATCH/DELETE）校验 Origin；缺失 Origin 的非浏览器客户端允许。管理写还要求 `application/json`。
 - 用户 token 在用户前台首次 401 时由浏览器提示，只存 `sessionStorage`；不拼进 URL。所有请求从 `product_ui/config.js` 的 `apiBase` 派生，默认 `/api`。
 - 公开 `/api/health`、`/api/health/live`、`/api/health/ready`、`/api/instance` 不返回本地路径、凭据名/值；`/api/instance` 只给实例身份、workflow、认证模式与就绪摘要。
-- **单租户警告**：持有 `RVS_ACCESS_TOKEN` 的访客可以看到该实例的会话列表/会话内容。公开云部署必须设置访问 token；如果需要“每个访客只能看自己的会话”，需要另行实现账号/会话所有权，本版本明确不做。
+- **单租户警告**：持有 `RVS_ACCESS_TOKEN` 的访客可以看到该实例的会话列表/会话内容。公开云部署必须设置访问 token；每用户独立 token 与按归属的会话隔离由 M4.3 提供（不属于本文的单租户 compose 交付），认证失败封禁、用户生命周期与 token 轮换的运维步骤见 [security-users.md](security-users.md)。
 
 ## 5. 前后端分离与 nginx
 
