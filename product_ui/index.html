@@ -466,6 +466,7 @@ async function loadInfo() {
   state.info = await api("/instance");
   text($("product-name"), state.info.name || state.info.scenario || "Instance Product");
   text($("identity"), `${state.info.instance_id} · ${state.info.scenario} v${state.info.version} · ${state.info.api_version}`);
+  applyPackUi(state.info.business_pack);
   const health = state.info.readiness || {};
   text($("readiness"), health.ready ? "就绪" : "降级：" + (health.missing || []).join(", "));
   const select = $("workflow");
@@ -475,6 +476,27 @@ async function loadInfo() {
     option.value = workflow; text(option, workflow); select.appendChild(option);
   }
   if (state.info.default_workflow) select.value = state.info.default_workflow;
+}
+
+// 业务文案来自 /api/instance 的 business_pack.ui（换 pack 即换 Agent），
+// 平台外壳只提供兜底；缺失字段时保持原样，不做业务假设。
+function applyPackUi(pack) {
+  const ui = (pack && pack.ui) || {};
+  state.packUi = ui;
+  if (ui.title) {
+    text($("product-name"), ui.title);
+    document.title = ui.title;
+  }
+  if (ui.badge) {
+    text($("identity"), `${state.info.instance_id} · ${state.info.scenario} v${state.info.version} · ${state.info.api_version} · ${ui.badge}`);
+  }
+  const prompt = $("prompt");
+  const example = Array.isArray(ui.examples) && ui.examples.length ? ui.examples[0] : "";
+  if (prompt) {
+    prompt.placeholder = example
+      ? `例如：${example}（Enter 发送，Shift+Enter 换行）`
+      : "输入消息…（Enter 发送，Shift+Enter 换行）";
+  }
 }
 
 async function loadSessions() {
@@ -660,7 +682,11 @@ $("end").onclick = () => state.current && api(`/sessions/${encodeURIComponent(st
     await loadInfo();
     await loadSessions();
     if (state.sessions.length) await openSession(state.sessions[0].session_id);
-    else addMessage("system", "还没有会话，点击“新建会话”开始。");
+    else {
+      const ui = state.packUi || {};
+      const lines = [ui.welcome, ui.empty_state].filter(Boolean);
+      addMessage("system", lines.length ? lines.join("\n\n") : "还没有会话，点击“新建会话”开始。");
+    }
   } catch (error) {
     addMessage("system", "实例加载失败：" + error.message);
   }

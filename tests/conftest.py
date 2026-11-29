@@ -13,11 +13,17 @@ time for unittest.TestCase modules (usefixtures marks are ignored there).
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+# 平台代码在 runtime/，业务包在仓库根 business/；两者都必须在 import 路径上，
+# 这样测试既可以 `import modules...` 也可以 `import business.robot_vacuum`。
+for _path in (ROOT, ROOT / "runtime"):
+    if str(_path) not in sys.path:
+        sys.path.insert(0, str(_path))
 
 # Frozen review workspaces under outputs/ (generated from recorded sessions).
 ACTION_ANSWER = ("outputs/action-state-answer-review-v1/dataset/cases.jsonl",)

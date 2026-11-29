@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """Real 4-session / 5-turn diagnostic-scope smoke (isolated port 8949).
 
 Frozen inputs/oracle are written to ``outputs/diagnostic-scope-smoke-v1/
@@ -133,7 +133,7 @@ def _hashes(artifact_root: Path) -> tuple[dict[str, str], dict[str, str], bool]:
     source: dict[str, str] = {}
     artifact: dict[str, str] = {}
     for name in SOURCE_FILES:
-        relative = "runtime/robot_vacuum_support/" + name
+        relative = "business/robot_vacuum/" + name
         source[relative] = _sha256(ROOT / relative)
         artifact_path = artifact_root / relative
         artifact[relative] = _sha256(artifact_path) if artifact_path.is_file() else ""

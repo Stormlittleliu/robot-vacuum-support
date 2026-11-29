@@ -134,3 +134,15 @@ def test_validate_manifest_is_pure_and_returns_normalised_copy():
     assert manifest.capability("tools") is False
     assert manifest.entrypoint_module == "plugin"
     assert manifest.entrypoint_attr == "DemoFaqPack"
+
+
+def test_provisioned_assets_are_a_closed_enum():
+    data = _base()
+    data["assets"]["provisioned"] = ["knowledge", "rag_index"]
+    manifest = validate_manifest(data)
+    assert manifest.assets["provisioned"] == ["knowledge", "rag_index"]
+
+    data = _base()
+    data["assets"]["provisioned"] = ["models"]
+    with pytest.raises(PackInvalid):
+        validate_manifest(data)

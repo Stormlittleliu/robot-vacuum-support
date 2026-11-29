@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """Focused regressions for the bounded product closed-loop slice (2026-11-15).
 
 These cover only the confirmed failures and their counterexamples:
@@ -21,7 +21,7 @@ for path in (ROOT / "runtime", ROOT):
     if str(path) not in sys.path:
         sys.path.insert(0, str(path))
 
-from robot_vacuum_support import actions, state as support  # noqa: E402
+from business.robot_vacuum import actions, state as support  # noqa: E402
 
 
 def apply(state, text, message_id, *, now=1, interpretation=None):

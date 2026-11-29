@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """IP-1 development migration tests: work context, ambiguity, progressive diagnosis.
 
 These are development migration checks, not holdout and not a success rate.
@@ -17,8 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "runtime"))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from robot_vacuum_support import interpretation as interp  # noqa: E402
-from robot_vacuum_support import state as support  # noqa: E402
+from business.robot_vacuum import interpretation as interp  # noqa: E402
+from business.robot_vacuum import state as support  # noqa: E402
 
 CASES_PATH = ROOT / "eval" / "development-next" / "cases.json"
 

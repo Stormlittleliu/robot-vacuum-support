@@ -80,6 +80,50 @@ class LoadedPack:
             payload.update({f"pack_{key}": value for key, value in extra.items()})
         return payload
 
+    # ------------------------------------------------------------ assets
+    def asset_dir(self, kind: str) -> Path | None:
+        """包内自带的资产目录（``kind`` = knowledge / rag_index），没有则 None。
+
+        大多数部署把语料/索引放在共享资产卷上（路径由平台环境变量提供），
+        只有自包含的小包才会随包携带；两者不冲突：返回 None 时平台用自己的默认。
+        """
+        key = f"{kind}_dir"
+        relative = self.manifest.assets.get(key)
+        if not relative:
+            return None
+        candidate = (self.root / relative).resolve()
+        root = self.root.resolve()
+        if candidate != root and root not in candidate.parents:
+            return None
+        return candidate if candidate.is_dir() else None
+
+    def provisioned_assets(self) -> tuple[str, ...]:
+        """声明为由部署侧提供的资产种类（不随包分发）。"""
+        return tuple(self.manifest.assets.get("provisioned") or ())
+
+    # ------------------------------------------------------------ eval
+    def eval_dir(self) -> Path | None:
+        """本包自带的评测数据目录（suite.json + cases.jsonl），没有则 None。"""
+        relative = self.manifest.eval.get("dir")
+        if not relative:
+            return None
+        candidate = (self.root / relative).resolve()
+        root = self.root.resolve()
+        if candidate != root and root not in candidate.parents:
+            return None
+        return candidate if candidate.is_dir() else None
+
+    def eval_adapter_path(self) -> Path | None:
+        """本包的评测适配层（可选）：把域相关的 state/topic 逻辑从平台 runner 里挪走。"""
+        relative = self.manifest.eval.get("adapter")
+        if not relative:
+            return None
+        candidate = (self.root / relative).resolve()
+        root = self.root.resolve()
+        if candidate != root and root not in candidate.parents:
+            return None
+        return candidate if candidate.is_file() else None
+
 
 def _iter_pack_dirs(root: Path | str | None = None) -> list[Path]:
     base = Path(root) if root is not None else PACKS_ROOT

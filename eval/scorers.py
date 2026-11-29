@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """Separated deterministic and human/assisted scoring for robot-support eval v1.
 
 Design rules (P1-05):
@@ -37,7 +37,7 @@ _RUNTIME_ROOT = _PROJECT_ROOT / "runtime"
 if str(_RUNTIME_ROOT) not in sys.path:
     sys.path.insert(0, str(_RUNTIME_ROOT))
 
-from robot_vacuum_support.actions import ACTION_IDS  # noqa: E402
+from business.robot_vacuum.actions import ACTION_IDS  # noqa: E402
 
 SCORER_VERSION = "v1.2-shared-actions"
 

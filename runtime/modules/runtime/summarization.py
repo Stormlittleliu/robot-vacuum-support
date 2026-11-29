@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """有界、可观测的上下文压缩修复。
 
 这是母编辑器 ``modules/runtime/summarization.py`` 的语义移植，保留 LangChain
@@ -16,7 +16,7 @@
 
 P1 的客服默认 trigger/keep 仍是消息条数（``("messages", 30)`` / ``("messages", 12)``），
 它们不会被容量缩放；只有共享 contract 默认值或 ``None`` 才按模型容量 80% / 20%
-缩放。业务 state 始终由 ``robot_vacuum_support`` 持有，摘要不回写业务状态。
+缩放。业务 state 始终由业务包（如 ``business.robot_vacuum``）持有，摘要不回写业务状态。
 """
 from __future__ import annotations
 

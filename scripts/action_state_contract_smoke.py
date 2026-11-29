@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """Real two-session smoke for the action-state contract (isolated port 8948).
 
 S1: recharge failure -> executed contact-clean with unknown effect -> correction
@@ -145,7 +145,7 @@ def _run_session(
 
 
 def _meta_state_checks() -> dict[str, Any]:
-    from robot_vacuum_support import state as support
+    from business.robot_vacuum import state as support
 
     service = support.empty_state()
     service = support.apply_user_turn(service, "回充失败", "meta-1", now=1)["state"]

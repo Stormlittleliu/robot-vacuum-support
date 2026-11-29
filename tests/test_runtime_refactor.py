@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """Targeted regression for the runtime/scene refactor.
 
 These are component checks only.  Full-product acceptance is run separately
@@ -20,8 +20,8 @@ from modules.scenario_format.spec import (
     build_from_spec,
     validate_spec,
 )
-from robot_vacuum_support import execution as support_execution
-from robot_vacuum_support import state as support_state
+from business.robot_vacuum import execution as support_execution
+from business.robot_vacuum import state as support_state
 
 
 ROOT = Path(__file__).resolve().parents[1]

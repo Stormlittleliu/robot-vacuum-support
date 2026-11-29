@@ -123,3 +123,17 @@ def test_pack_context_requires_injected_reader():
     ctx = pack_context(None)
     with pytest.raises(RuntimeError):
         ctx.read_asset_text("knowledge/README.md")
+
+
+def test_pack_asset_dir_and_provisioned_assets():
+    demo = load_pack("demo_faq")
+    # 自包含包：语料随包分发，平台可把它当作默认 knowledge 目录。
+    knowledge = demo.asset_dir("knowledge")
+    assert knowledge is not None and knowledge.is_dir()
+    assert demo.asset_dir("rag_index") is None
+    assert demo.provisioned_assets() == ()
+
+    robot = load_pack("robot_vacuum")
+    # 授权不明的第三方语料不随仓库分发：声明 provisioned，由部署侧挂载。
+    assert robot.asset_dir("knowledge") is None
+    assert set(robot.provisioned_assets()) == {"knowledge", "rag_index"}

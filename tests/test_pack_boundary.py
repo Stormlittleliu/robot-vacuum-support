@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """分层边界测试：平台不得 import 业务包，业务包之间不得互相依赖。
 
 这是 ``docs/design/business-packs.md`` §0 的强制项。用 AST 静态扫描 import 语句

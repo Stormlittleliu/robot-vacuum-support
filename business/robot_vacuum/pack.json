@@ -11,10 +11,13 @@
   "entrypoint": "plugin:RobotVacuumPack",
   "tools": ["rag_summarize", "rag_retrieve"],
   "assets": {
-    "models": ["bge-small-zh-v1.5"]
+    "models": ["bge-small-zh-v1.5"],
+    "provisioned": ["knowledge", "rag_index"]
   },
   "prompts": {},
-  "eval": {},
+  "eval": {
+    "adapter": "eval/adapter.py"
+  },
   "ui": {
     "title": "扫地机器人售后客服",
     "welcome": "你好，我是扫地机器人售后助手。可以说说具体现象，或直接问我使用/保养问题。",

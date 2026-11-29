@@ -76,6 +76,99 @@ DEFAULT_PORT = 8940
 PYTHON = sys.executable
 SCHEMA_VERSION = "robot-support-eval/v1"
 SUITE_ID = "robot-support-v1"
+
+#: 显式选择的业务包（``--pack`` 设置；空表示按 RVS_BUSINESS_PACK/默认包）
+_ACTIVE_PACK_ID: str | None = None
+
+
+def _business_pack(pack_id: str | None = None):
+    """解析评测所用的业务包；包不可用时返回 None（评测仍可用全局数据集）。"""
+    from modules.business.registry import load_pack
+
+    selected = pack_id or _ACTIVE_PACK_ID or os.getenv("RVS_BUSINESS_PACK", "") or "robot_vacuum"
+    try:
+        return load_pack(selected.strip())
+    except Exception:  # noqa: BLE001 - 评测不该因 pack 配置问题整体崩
+        return None
+
+
+def _pack_eval_metadata(pack_id: str | None = None) -> dict[str, Any]:
+    """写进 run.json/summary.json 的业务包身份 + 数据来源（不可比分数的依据）。"""
+    loaded = _business_pack(pack_id)
+    if loaded is None:
+        return {"pack_id": None, "mode": "unresolved"}
+    return {
+        "pack_id": loaded.pack_id,
+        "version": loaded.version,
+        "data_provenance": dict(loaded.manifest.data_provenance),
+    }
+
+
+def _eval_adapter(pack_id: str | None = None):
+    """加载业务包声明的评测适配层（域逻辑只在包里，平台不硬编码）。"""
+    import importlib.util
+
+    loaded = _business_pack(pack_id)
+    if loaded is None:
+        return None
+    path = loaded.eval_adapter_path()
+    if path is None:
+        return None
+    name = f"rvs_eval_adapter_{loaded.pack_id}"
+    module = sys.modules.get(name)
+    if module is not None:
+        return module
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        return None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _state_source_path() -> Path:
+    """P1 状态源码路径：由 pack 的 eval adapter 决定，缺省回落到当前示例包。"""
+    adapter = _eval_adapter()
+    if adapter is not None and hasattr(adapter, "state_source_path"):
+        return Path(adapter.state_source_path(ROOT))
+    return ROOT / "business" / "robot_vacuum" / "state.py"
+
+
+def _state_module():
+    """加载状态模块（状态模式评测直接调用纯函数）。"""
+    adapter = _eval_adapter()
+    if adapter is not None and hasattr(adapter, "load_state_module"):
+        return adapter.load_state_module()
+    from business.robot_vacuum import state  # noqa: PLC0415 - 兼容未声明 adapter 的包
+
+    return state
+
+
+def _classify_scope(support: dict[str, Any] | None) -> str | None:
+    """把 typed 售后状态归到业务范围：adapter 优先，否则按示例包主流程。"""
+    adapter = _eval_adapter()
+    if adapter is not None and hasattr(adapter, "classify_scope"):
+        return adapter.classify_scope(support)
+    case = (support or {}).get("active_case") or {}
+    topic = case.get("topic")
+    if topic == "recharge_failure":
+        return "recharge"
+    return "other" if (support or {}).get("active_case") is not None else None
+
+
+def _data_dir_for_pack(pack_id: str) -> Path:
+    """``--pack`` 指定的评测数据集目录：pack 自带则用，否则回落全局数据集。"""
+    loaded = _business_pack(pack_id)
+    if loaded is not None:
+        pack_dir = loaded.eval_dir()
+        if pack_dir is not None:
+            return pack_dir
+        print(
+            f"note: pack {loaded.pack_id!r} 未声明 eval.dir，使用全局数据集 {DATA_DIR}"
+        )
+    return DATA_DIR
+
 STABLE_STATE_KEYS = {
     "case_status",
     "tried_actions",
@@ -354,7 +447,7 @@ def validate_dataset(
         error("suite.counts must declare development/holdout counts")
 
     # P1 state snapshot: compare actual source hash with any declared hash.
-    actual_state = ROOT / "business" / "robot_vacuum" / "state.py"
+    actual_state = _state_source_path()
     actual_state_hash = _sha256_file(actual_state) if actual_state.is_file() else None
     declared_state = _find_hash_for_state(suite.get("source_snapshot"))
     matched = (
@@ -1027,7 +1120,7 @@ def _base_row(case: dict[str, Any], *, mode: str, bucket: str) -> dict[str, Any]
 
 
 def run_state_case(case: dict[str, Any], *, now_base: float | None = None) -> dict[str, Any]:
-    from business.robot_vacuum import state as support
+    support = _state_module()
 
     row = _base_row(case, mode="state", bucket="fault" if (case.get("setup") or {}).get("kind") == "fault_injection" else "qa")
     if (case.get("setup") or {}).get("kind") == "fault_injection":
@@ -1494,7 +1587,7 @@ def _build_live_artifact(run_dir: Path) -> dict[str, Any]:
         creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         timeout=180,
     )
-    state_source = ROOT / "business" / "robot_vacuum" / "state.py"
+    state_source = _state_source_path()
     built_state_source = bundle / "business" / "robot_vacuum" / "state.py"
     state_hash = _sha256_file(state_source)
     built_state_hash = _sha256_file(built_state_source) if built_state_source.is_file() else None
@@ -1655,8 +1748,7 @@ def run_live_case(
             }
             state_score = (case.get("scoring") or {}).get("state_score")
             if support is not None and state_score != "not_applicable_current_p1":
-                topic = ((support or {}).get("active_case") or {}).get("topic")
-                observed_scope = "recharge" if topic == "recharge_failure" else ("other" if (support or {}).get("active_case") is not None else None)
+                observed_scope = _classify_scope(support)
                 checks.extend(
                     score_state_subset(
                         expected.get("state"),
@@ -1899,6 +1991,8 @@ def _save_run(
             "waivers": data.validation.get("waivers") or [],
             "review_status": data.suite.get("review_status"),
         },
+        # 业务包身份 + 数据来源：不同 provenance 的分数不能直接比较。
+        "business_pack": _pack_eval_metadata(),
         "selection": selection_payload,
         "artifact": artifact,
         "live": live,
@@ -1918,6 +2012,10 @@ def _save_run(
     }
     if extra:
         run.update(extra)
+    # 报告必须能被追溯到"哪个业务包、什么来源的数据"，否则分数不可比较。
+    pack_meta = _pack_eval_metadata()
+    run.setdefault("business_pack", pack_meta)
+    summary["business_pack"] = pack_meta
     (run_dir / "run.json").write_text(json.dumps(run, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     (run_dir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return run_dir
@@ -1925,7 +2023,7 @@ def _save_run(
 
 def _state_schema_version() -> int | None:
     try:
-        from business.robot_vacuum import state
+        state = _state_module()
 
         return int(getattr(state, "SCHEMA_VERSION", 0) or 0) or None
     except Exception:  # noqa: BLE001
@@ -2412,12 +2510,7 @@ def _regrade_case_row(
         support = old_turn.get("support")
         state_score = (new_case.get("scoring") or {}).get("state_score")
         if support is not None and state_score != "not_applicable_current_p1":
-            topic = ((support or {}).get("active_case") or {}).get("topic")
-            observed_scope = (
-                "recharge"
-                if topic == "recharge_failure"
-                else ("other" if (support or {}).get("active_case") is not None else None)
-            )
+            observed_scope = _classify_scope(support)
             turn_checks.extend(
                 score_state_subset(
                     expected.get("state"),
@@ -2564,12 +2657,14 @@ def main(argv: list[str] | None = None) -> int:
 
     validate = sub.add_parser("validate-data", help="validate the formal v1 dataset and freeze hash")
     validate.add_argument("--data", default=str(DATA_DIR))
+    validate.add_argument("--pack", default=None, help="业务包 id（其 eval.dir 优先于 --data）")
     validate.add_argument("--no-evidence", action="store_true", help="skip quote extraction checks")
     validate.add_argument("--json", action="store_true")
 
     select = sub.add_parser("select", help="freeze the approved-development selection from case_definition reviews")
     select.add_argument("--review-status", choices=["passed"], default="passed")
     select.add_argument("--data", default=str(DATA_DIR))
+    select.add_argument("--pack", default=None, help="业务包 id（其 eval.dir 优先于 --data）")
     select.add_argument("--reviews", default=str(ROOT / "eval" / "reviews" / "reviews"))
     select.add_argument("--output", default=str(ROOT / "outputs" / "approved-development-selection.json"))
     select.add_argument("--source-drift-output", default=str(ROOT / "outputs" / "approved-development-source-drift.json"))
@@ -2583,6 +2678,7 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--split", choices=["development", "holdout"], default="development")
     run.add_argument("--mode", choices=["state", "live"], default="state")
     run.add_argument("--data", default=str(DATA_DIR))
+    run.add_argument("--pack", default=None, help="业务包 id（其 eval.dir 优先于 --data）")
     run.add_argument("--limit", type=int, default=0)
     run.add_argument("--ids", nargs="*", default=None)
     run.add_argument("--selection-manifest", default=None)
@@ -2603,6 +2699,10 @@ def main(argv: list[str] | None = None) -> int:
     summary.add_argument("--json", action="store_true")
 
     args = parser.parse_args(argv)
+    global _ACTIVE_PACK_ID
+    if getattr(args, "pack", None):
+        _ACTIVE_PACK_ID = str(args.pack).strip()
+        args.data = str(_data_dir_for_pack(_ACTIVE_PACK_ID))
     if args.command == "select":
         manifest = build_selection(
             dataset_dir=Path(args.data),

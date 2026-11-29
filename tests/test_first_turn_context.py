@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """First-turn activation / feedback-shortcut oracle tests (development only).
 
 These are same-family migration checks plus counterexamples.  They are not
@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "runtime"))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from robot_vacuum_support import state as support  # noqa: E402
+from business.robot_vacuum import state as support  # noqa: E402
 
 POWER_FIRST_TURN = "充电座指示灯不亮，机器人放上去没反应，怎么办？"
 RECHARGE_VAGUE = "它回充不行，帮我看看。"

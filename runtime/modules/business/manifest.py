@@ -210,6 +210,16 @@ def validate_manifest(
     for key in ("models", "external"):
         if assets_raw.get(key) is not None:
             assets[key] = list(_str_list(assets_raw[key], f"{where}.assets", key))
+    # 由部署侧提供、不随包分发的资产（例如授权不明的第三方语料）：
+    # 声明 ``provisioned`` 表示"平台/运维负责挂载"，包内不需要也不应有该目录。
+    if assets_raw.get("provisioned") is not None:
+        provisioned = _str_list(assets_raw["provisioned"], f"{where}.assets", "provisioned")
+        unknown = [item for item in provisioned if item not in {"knowledge", "rag_index"}]
+        if unknown:
+            raise PackInvalid(
+                f"{where}.assets.provisioned 只支持 knowledge/rag_index，收到 {unknown}"
+            )
+        assets["provisioned"] = list(provisioned)
 
     prompts_raw = data.get("prompts") or {}
     if not isinstance(prompts_raw, dict):
@@ -226,7 +236,7 @@ def validate_manifest(
     if not isinstance(eval_raw, dict):
         raise PackInvalid(f"{where}: eval 必须是对象")
     eval_cfg: dict[str, str] = {}
-    for key in ("suite", "cases"):
+    for key in ("suite", "cases", "dir", "adapter"):
         if eval_raw.get(key) is not None:
             eval_cfg[key] = _rel_path(
                 eval_raw[key], f"{where}.eval", field_name=key, pack_dir=root

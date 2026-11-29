@@ -141,6 +141,26 @@ def _load_business_pack():
 
 _BUSINESS_PACK = _load_business_pack()
 _PACK_IMPL = _BUSINESS_PACK.pack if _BUSINESS_PACK is not None else None
+
+
+def _apply_pack_asset_defaults() -> None:
+    """让随包分发的语料/索引成为默认资产目录（部署挂载仍是最高优先级）。
+
+    共享资产卷（``RVS_KNOWLEDGE_DIR`` 等）照旧可用；只有当 pack 真的自带目录
+    且运维没有显式配置环境变量时，才把它设为默认，避免覆盖部署选择。
+    """
+    if _BUSINESS_PACK is None:
+        return
+    for kind, env_name in (
+        ("knowledge", "RVS_KNOWLEDGE_DIR"),
+        ("rag_index", "RVS_RAG_INDEX_DIR"),
+    ):
+        path = _BUSINESS_PACK.asset_dir(kind)
+        if path is not None and not str(os.getenv(env_name, "") or "").strip():
+            os.environ[env_name] = str(path)
+
+
+_apply_pack_asset_defaults()
 support_execution = getattr(_PACK_IMPL, "execution", None)
 support_load_state = getattr(_PACK_IMPL, "load_state", None)
 support_public_view = getattr(_PACK_IMPL, "public_view", None)

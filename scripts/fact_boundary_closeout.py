@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """Bounded fact-boundary closeout batch (4 sessions / 6 turns, isolated port 8949).
 
 This script is intentionally narrow.  It freezes the planned cases/oracles before
@@ -31,7 +31,7 @@ sys.path.insert(0, str(ROOT / "runtime"))
 
 import diagnostic_scope_smoke as dsm  # noqa: E402
 import first_turn_context_smoke as ft  # noqa: E402
-from robot_vacuum_support.state import prompt_context  # noqa: E402
+from business.robot_vacuum.state import prompt_context  # noqa: E402
 
 dl = dsm.dl
 

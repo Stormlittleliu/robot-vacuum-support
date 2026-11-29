@@ -158,10 +158,17 @@ class BusinessPack(Protocol):
 - 兼容：`runtime/robot_vacuum_support/__init__.py` 为转发 shim（旧 import 路径继续可用）；
 - 测试：`tests/test_business_manifest.py`、`test_pack_registry.py`、`test_pack_boundary.py`（AST 边界）、`test_pack_build.py`（产物含 pack 且 manifest 记录 provenance），全量 574 passed。
 
-待办（后续阶段，不阻塞本次拆分）：
+### 收尾完成项（第二轮）
 
-1. **语料与索引归属 pack**：`assets/knowledge` → `business/robot_vacuum/knowledge`，`assets/rag_index` → `business/robot_vacuum/rag_index`，构建按 pack 目录挂载（当前仍走共享 `assets/`，`pack.json` 只声明 `models`）。
-2. **UI 由 pack.ui 驱动**：`product_ui/index.html` 的标题/欢迎语/示例问题/badge 读 `/api/instance.business_pack.ui`（当前仅 `h1` 随 `/instance.name` 变化）。
-3. **评测按 pack 组织**：`eval/datasets/v1` → `business/robot_vacuum/eval/`，`runner` 增加 `--pack`，报告写 pack 元数据（当前 runner 已能读新路径的 state 源码）。
-4. **删除 shim**：`tests/`、`eval/`、`scripts/` 里剩余的 `robot_vacuum_support` 引用改到 `business.robot_vacuum` 后，删除 `runtime/robot_vacuum_support/`（`tests/test_pack_boundary.py` 会强制它只减不增）。
-5. **平台内剩余域耦合**：`eval/runner.py` 的 P1 state hash / topic=recharge 等适配迁到 `business/robot_vacuum/eval/adapter.py`（见 A2 审计映射）。
+1. **资产归属契约**：`pack.json` 的 `assets` 支持 `knowledge_dir`/`rag_index_dir`（随包分发）与 `provisioned`（部署侧挂载）；`LoadedPack.asset_dir()`/`provisioned_assets()`，server 启动时只在运维**未**显式配置 `RVS_KNOWLEDGE_DIR`/`RVS_RAG_INDEX_DIR` 时采用包内目录。
+   - `robot_vacuum` 的语料授权不明 → 声明 `provisioned: ["knowledge","rag_index"]`，仍由部署资产卷提供（不随仓库分发，评测哈希不变）；
+   - `demo_faq` 演示"语料随包走"（`knowledge_dir`，目录内无可索引文件，仅说明）。
+2. **UI 由 pack.ui 驱动**：`product_ui/index.html` 从 `/api/instance.business_pack.ui` 读取 `title`/`badge`/`examples`/`welcome`/`empty_state`，换包即换页面文案；缺字段时保持平台兜底。
+3. **评测按 pack 组织**：`runner` 新增 `--pack`（`validate-data`/`select`/`run`），数据集目录优先取 pack 的 `eval.dir`，否则回落全局 v1；`run.json` 与 `summary.json` 写入 `business_pack`（id/version/data_provenance），不同来源分数不可比较。
+4. **shim 已删除**：`runtime/robot_vacuum_support/` 移除，`tests/`、`scripts/`、`eval/` 全部改到 `business.robot_vacuum`（`tests/conftest.py` 同时把仓库根加入 import 路径）。
+5. **域适配层外移**：`business/robot_vacuum/eval/adapter.py` 提供 `state_source_path`/`load_state_module`/`classify_scope`，由 `pack.json` 的 `eval.adapter` 声明；`runner` 只在未声明时回落内置逻辑。
+
+### 仍未做（明确留白，不伪造数据）
+
+- `robot_vacuum` 的评测数据集仍在 `eval/datasets/v1`（受 review 字节哈希与 source_snapshot 约束，迁移需一次专门的 re-freeze）；`--pack` 目前只切适配层与元数据。
+- 语料本身未搬进包：第三方科普语料授权不明，`assets/knowledge` 仍 gitignore + 部署侧提供；只有自著/授权的包才应携带 `knowledge_dir`。
