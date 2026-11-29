@@ -16,6 +16,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 ROOT = Path(__file__).resolve().parents[1]
+SUITE_DOC = json.loads((ROOT / "eval" / "datasets" / "v1" / "suite.json").read_text(encoding="utf-8"))
+CURRENT_SUITE_REVISION = str(SUITE_DOC.get("revision") or "v1.0")
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
@@ -299,7 +301,7 @@ def test_read_only_api_does_not_touch_human_record_dataset_or_judge_files(judge_
         json={
             "caseId": DEV_CASE,
             "caseHash": CASE_HASHES[DEV_CASE],
-            "suiteRevision": "v1.1",
+            "suiteRevision": CURRENT_SUITE_REVISION,
             "reviewScope": "run_answer",
             "runId": RUN_A,
             "status": "uncertain",

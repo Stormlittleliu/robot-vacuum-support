@@ -1,6 +1,6 @@
 # 用户管理与会话隔离运维（M4.2 / M4.3）
 
-本文是 `feat/m4-security` 分支的**运维手册**：认证失败封禁（4.2）、用户主体生命周期与会话隔离（4.3）、token 轮换，以及对应的审计/指标关注点。实现以 `runtime/modules/instances/runtime/server.py`、`auth_guard.py`、`audit.py` 与 `tests/` 为准；本文只描述可运维的事实，不复制代码。
+本文是**平台级**运维手册：认证失败封禁（4.2）、用户主体生命周期与会话隔离（4.3）、token 轮换，以及对应的审计/指标关注点。这些能力属于平台（`runtime/modules/instances/runtime/`），对所有业务包生效；实现以 `server.py`、`auth_guard.py`、`auth_store.py`、`audit.py` 与 `tests/` 为准，本文只描述可运维的事实，不复制代码。
 
 > 所有示例都是占位符：管理员/访问 token 用 `$RVS_ADMIN_TOKEN` / `$RVS_ACCESS_TOKEN` 表示，一次性用户 token 用 `<token>` 表示。**不要**把真实值写进仓库、工单、聊天记录或命令历史。
 

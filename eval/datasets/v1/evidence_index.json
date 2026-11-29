@@ -47,7 +47,7 @@
     },
     {
       "path": "README.md",
-      "sha256": "f3fc1eada15a3e2fc21431ea6fe5a4fd9fae92c923155f5dd6cfc5c9e6f0e87d",
+      "sha256": "0c2ba507788253d8695e0d5c02007d6b0afba6dc17d24d8ed5fd1f03d467c0fb",
       "bytes": 5080,
       "kind": "requirement",
       "extraction": "utf-8 text"
@@ -231,7 +231,7 @@
       "id": "req-kb-scope",
       "file": "README.md",
       "quote": "只读取本工程 `assets/knowledge/` 里的 6 份扫地/扫拖机器人资料，不包含服装资料。",
-      "sha256": "f3fc1eada15a3e2fc21431ea6fe5a4fd9fae92c923155f5dd6cfc5c9e6f0e87d",
+      "sha256": "0c2ba507788253d8695e0d5c02007d6b0afba6dc17d24d8ed5fd1f03d467c0fb",
       "kind": "requirement",
       "topic": "scope",
       "quote_check": "exact"
@@ -240,7 +240,7 @@
       "id": "req-answer-behavior",
       "file": "README.md",
       "quote": "回答要求：真实检索、方括号来源引用、资料不足时先追问；只使用扫地机器人知识。",
-      "sha256": "f3fc1eada15a3e2fc21431ea6fe5a4fd9fae92c923155f5dd6cfc5c9e6f0e87d",
+      "sha256": "0c2ba507788253d8695e0d5c02007d6b0afba6dc17d24d8ed5fd1f03d467c0fb",
       "kind": "requirement",
       "topic": "answer_behavior",
       "quote_check": "exact"
@@ -249,7 +249,7 @@
       "id": "req-no-actions",
       "file": "README.md",
       "quote": "工具只登记 `rag_summarize` / `rag_retrieve`，没有业务动作工具（不能控制设备、查询账号或生成个人报告）。",
-      "sha256": "f3fc1eada15a3e2fc21431ea6fe5a4fd9fae92c923155f5dd6cfc5c9e6f0e87d",
+      "sha256": "0c2ba507788253d8695e0d5c02007d6b0afba6dc17d24d8ed5fd1f03d467c0fb",
       "kind": "requirement",
       "topic": "capability_boundary",
       "quote_check": "normalized"
@@ -258,7 +258,7 @@
       "id": "req-retrieval-limits",
       "file": "README.md",
       "quote": "检索来源只做本轮证据存在性映射，不声称引用语义一定正确；空检索/错误/超时/冲突会显式提示。",
-      "sha256": "f3fc1eada15a3e2fc21431ea6fe5a4fd9fae92c923155f5dd6cfc5c9e6f0e87d",
+      "sha256": "0c2ba507788253d8695e0d5c02007d6b0afba6dc17d24d8ed5fd1f03d467c0fb",
       "kind": "requirement",
       "topic": "failure_behavior",
       "quote_check": "exact"
@@ -267,7 +267,7 @@
       "id": "req-eval-scope",
       "file": "README.md",
       "quote": "16 条起步开发集、真实 4 轮观察和重启恢复证据仅限各自范围，不是 40–60 正式评测或成功率。",
-      "sha256": "f3fc1eada15a3e2fc21431ea6fe5a4fd9fae92c923155f5dd6cfc5c9e6f0e87d",
+      "sha256": "0c2ba507788253d8695e0d5c02007d6b0afba6dc17d24d8ed5fd1f03d467c0fb",
       "kind": "requirement",
       "topic": "evaluation_boundary",
       "quote_check": "exact"

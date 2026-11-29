@@ -1,6 +1,6 @@
-# 云部署与前后端分离（单租户）
+# 云部署与前后端分离
 
-本文给出可在本地验证的 Docker 交付文件。**没有云服务器凭据，因此没有声称线上部署成功**；验证范围见文末。部署是**单租户**：一个实例、一个共享访问 token、一个管理 token，不提供多用户账号、租户隔离或按用户授权。
+本文给出可在本地验证的 Docker 交付文件。**没有云服务器凭据，因此没有声称线上部署成功**；验证范围见文末。部署是**单实例**：一个 backend + 一个 nginx 前端；鉴权分两层——管理员 token（人工后台）与每用户 token（M4.3 起，用户由管理员发放、会话按主体隔离）。业务内容由 `RVS_BUSINESS_PACK` 选择（见 [design/business-packs.md](design/business-packs.md)），换业务包不需要改本文任何步骤。
 
 ## 0. 运行前提：headless，只连接已运行的 Engine
 
@@ -106,7 +106,7 @@ python scripts/docker_deploy.py down --env-file .env.docker --project rvssmoke
 
 `/api` 与 `/api/v1` 双路由都保留；文档 tags 为中文。
 
-## 4. 认证、Origin 与单租户边界
+## 4. 认证、Origin 与会话归属
 
 | 环境变量 | 作用 | 未配置时 |
 |---|---|---|
@@ -114,17 +114,19 @@ python scripts/docker_deploy.py down --env-file .env.docker --project rvssmoke
 | `RVS_ACCESS_TOKEN` | 普通会话/文件/转人工 API 的 Bearer（也接受同名 HttpOnly/普通 cookie `rvs_access_token`，便于同源浏览器） | 普通 API 不额外认证（仅适合 loopback） |
 | `RVS_ALLOWED_ORIGINS` | 逗号分隔的显式 Origin 白名单，如 `https://ui.example.com` | 仅同源（同 Host）写入；不放开 `*` |
 | `RVS_SERVE_STATIC` | `false` 时 backend 不注册 `/`、`/admin.html`、静态 catch-all | 默认为 `true`，保留本机同进程 UI 兼容 |
+| `RVS_BUSINESS_PACK` | 选择业务包（`business/<id>/`）；`none` 为纯 agent 模式 | 默认 `robot_vacuum`；产物与应用都从这一处切换 |
+| `RVS_TRUST_PROXY_HEADERS` | 为真时按 nginx 传来的真实客户端 IP 统计（限流/审计） | 默认不信转发头 |
+| `RVS_AUTH_FAIL_*` | 认证失败封禁阈值/窗口/封禁时长 | 默认 30 / 300s / 900s，`LIMIT=0` 关闭 |
 
 规则：
 
-- 所有 token 比较使用 `hmac.compare_digest`（constant-time）。
-- 管理认证**只**看进程环境中的 `RVS_ADMIN_TOKEN` 与请求 `Authorization`，不使用 `Host`/`X-Forwarded-*` 判定回环；伪造转发头不能把远程 bind 变成 loopback。
-- 配置了管理 token 后，即使 loopback 管理 API 也要求 Bearer；后台页面本身是公开登录壳，数据 API 必须认证。
+- 所有 token 比较使用 `hmac.compare_digest`（constant-time）；凭据只存哈希（`/data/auth/users.json`，0600）。
+- 管理认证**只**看进程环境/用户存储与请求 `Authorization`，不使用 `Host`/`X-Forwarded-*` 判定回环；伪造转发头不能把远程 bind 变成 loopback。
 - CORS 只回显白名单 Origin，`allow_credentials=true`；同源反代（nginx）通过 Host 同源判断，显式独立前端必须加入白名单。
 - 写请求（POST/PUT/PATCH/DELETE）校验 Origin；缺失 Origin 的非浏览器客户端允许。管理写还要求 `application/json`。
 - 用户 token 在用户前台首次 401 时由浏览器提示，只存 `sessionStorage`；不拼进 URL。所有请求从 `product_ui/config.js` 的 `apiBase` 派生，默认 `/api`。
-- 公开 `/api/health`、`/api/health/live`、`/api/health/ready`、`/api/instance` 不返回本地路径、凭据名/值；`/api/instance` 只给实例身份、workflow、认证模式与就绪摘要。
-- **单租户警告**：持有 `RVS_ACCESS_TOKEN` 的访客可以看到该实例的会话列表/会话内容。公开云部署必须设置访问 token；每用户独立 token 与按归属的会话隔离由 M4.3 提供（不属于本文的单租户 compose 交付），认证失败封禁、用户生命周期与 token 轮换的运维步骤见 [security-users.md](security-users.md)。
+- 公开 `/api/health`、`/api/health/live`、`/api/health/ready`、`/api/instance` 不返回本地路径、凭据名/值；`/api/instance` 只给实例身份、workflow、业务包身份/UI/数据来源与就绪摘要。
+- **会话归属**：M4.3 起每用户独立 token，A 用户看不到 B 用户的会话，猜会话 id 返回 404；历史会话归 `RVS_LEGACY_OWNER` 指定的 legacy 主体。用户生命周期、token 轮换、封禁与审计见 [security-users.md](security-users.md)。
 
 ## 5. 前后端分离与 nginx
 
@@ -179,7 +181,9 @@ docker compose --env-file .env.docker up -d
 
 已知限制：
 
-- 单租户，不支持多用户账号/租户隔离；访问 token 是共享门禁，不能阻止同一 token 持有者互看会话。
+- **单实例**：一个 backend 一个 uvicorn worker（会话状态、文件锁、人工工单、认证封禁都在进程内），不能靠多 worker 扩容；多副本需要把会话/封禁状态外置，当前不做。
+- 用户体系由管理员发放（`rvsctl user add/rotate/revoke`），A/B 会话按主体隔离；不支持自助注册、改密、多管理员或细粒度角色。迁移窗口内共享 `RVS_ACCESS_TOKEN` 仍是 legacy 主体的兜底门禁。
+- 业务内容由 `RVS_BUSINESS_PACK` 决定；`robot_vacuum` 是演示包（`synthetic` 数据，语料 `provisioned`），平台不保证任何真实厂商政策/价格正确。
 - Compose 不终止 TLS；公网请在云负载均衡/反向代理终止 HTTPS，并限制管理入口来源。
 - 没有云服务器、域名、证书或真实线上流量验证；本地 compose 通过不等于生产 SLA。
 - 首次构建/启动需要网络安装依赖；已把容器内的 `torch` 固定为 CPU-only wheel，避免 PyPI Linux 默认 wheel 拉取 CUDA 13 工具链。依赖或模型下载失败时应查看构建日志，不无限重试。

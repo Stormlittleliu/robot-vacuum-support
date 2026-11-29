@@ -8,6 +8,7 @@ possible and assert that no review/dataset bytes are rewritten.
 from __future__ import annotations
 
 import json
+import shutil
 import sys
 from pathlib import Path
 
@@ -132,16 +133,35 @@ def test_stale_review_is_historical_and_does_not_enter_selection(tmp_path):
     assert row["notes"] == "keep original"
 
 
-def test_source_drift_waiver_is_scoped_to_requirement_quotes():
-    audit = source_drift.build_source_drift_audit()
-    assert audit["ok"] is True
-    assert audit["waived"] is True
-    assert audit["knowledge_drift"] == []
-    assert [row["path"] for row in audit["requirement_drift"]] == ["README.md"]
-    assert audit["quote_failures"] == []
-    assert audit["schema_compatibility"]["compatible"] is True
-    assert audit["waiver"]["scope"] == "requirement-only source hash drift"
-    assert "knowledge file hash drift" in audit["waiver"]["not_waived"]
+def test_source_drift_waiver_is_scoped_to_requirement_quotes(tmp_path):
+    """requirement-only 漂移可豁免；知识库漂移或引用缺失不可豁免。
+
+    v1.2 re-freeze 之后当前快照与 README 一致，因此真实数据集不应再有漂移；
+    豁免语义用合成 suite（只改声明的 README 哈希）验证，不去改真实数据集。
+    """
+    current = source_drift.build_source_drift_audit()
+    assert current["ok"] is True
+    assert current["requirement_drift"] == []
+    assert current["waived"] is False
+
+    base = tmp_path / "v1"
+    shutil.copytree(source_drift.DATASET_DIR, base)
+    suite_path = base / "suite.json"
+    suite = json.loads(suite_path.read_text(encoding="utf-8"))
+    for doc in suite["source_snapshot"]["documents"]:
+        if str(doc.get("path") or "").endswith("README.md"):
+            doc["sha256"] = "0" * 64
+    suite_path.write_text(json.dumps(suite, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    drifted = source_drift.build_source_drift_audit(dataset_dir=base)
+    assert drifted["ok"] is True
+    assert drifted["waived"] is True
+    assert [row["path"] for row in drifted["requirement_drift"]] == ["README.md"]
+    assert drifted["knowledge_drift"] == []
+    assert drifted["quote_failures"] == []
+    assert drifted["schema_compatibility"]["compatible"] is True
+    assert drifted["waiver"]["scope"] == "requirement-only source hash drift"
+    assert "knowledge file hash drift" in drifted["waiver"]["not_waived"]
 
 
 def test_quote_status_distinguishes_exact_and_missing():

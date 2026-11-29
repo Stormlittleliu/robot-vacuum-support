@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """Regression tests for the local manual-review server/UI data contract.
 
 All tests use a temporary review store.  They must never write review records
@@ -18,6 +18,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 ROOT = Path(__file__).resolve().parents[1]
+SUITE = json.loads((ROOT / "eval" / "datasets" / "v1" / "suite.json").read_text(encoding="utf-8"))
+CURRENT_SUITE_REVISION = str(SUITE.get("revision") or "v1.0")
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
@@ -72,7 +74,7 @@ def save(client: TestClient, **overrides):
     payload = {
         "caseId": DEV_CASE,
         "caseHash": get_case_hash(client, overrides.get("caseId", DEV_CASE)),
-        "suiteRevision": "v1.1",
+        "suiteRevision": CURRENT_SUITE_REVISION,
         "reviewScope": "case_definition",
         "runId": None,
         "status": "passed",
@@ -116,7 +118,7 @@ def test_save_reload_three_statuses_notes_and_revisions(client):
         assert loaded["current"]["notes"] == notes
         assert loaded["current"]["revision"] == index + 1
         assert loaded["current"]["caseHash"] == get_case_hash(c)
-        assert loaded["current"]["suiteRevision"] == "v1.1"
+        assert loaded["current"]["suiteRevision"] == CURRENT_SUITE_REVISION
         assert loaded["current"]["updatedAt"]
     assert revisions == [1, 2, 3]
     health = c.get("/api/health").json()
@@ -187,7 +189,7 @@ def test_holdout_hidden_exposure_and_export(client):
         json={
             "caseId": case_id,
             "caseHash": "0" * 64,
-            "suiteRevision": "v1.1",
+            "suiteRevision": CURRENT_SUITE_REVISION,
             "reviewScope": "case_definition",
             "runId": None,
             "status": "passed",
@@ -243,7 +245,7 @@ def test_export_csv_bom_quotes_and_newlines(client):
     assert row["status"] == "uncertain"
     assert row["statusLabel"] == "存疑"
     assert row["caseHash"] == get_case_hash(c)
-    assert row["suiteRevision"] == "v1.1"
+    assert row["suiteRevision"] == CURRENT_SUITE_REVISION
     assert row["reviewScope"] == "case_definition"
     assert row["revision"] == "1"
     assert row["updatedAt"]
@@ -334,7 +336,7 @@ def test_dataset_hash_binding_keeps_old_review_as_history(tmp_path):
             json={
                 "caseId": DEV_CASE,
                 "caseHash": old_hash,
-                "suiteRevision": "v1.1",
+                "suiteRevision": CURRENT_SUITE_REVISION,
                 "reviewScope": "case_definition",
                 "runId": None,
                 "status": "failed",
@@ -352,7 +354,7 @@ def test_same_origin_and_client_header_are_required(client):
     payload = {
         "caseId": DEV_CASE,
         "caseHash": get_case_hash(c),
-        "suiteRevision": "v1.1",
+        "suiteRevision": CURRENT_SUITE_REVISION,
         "reviewScope": "case_definition",
         "runId": None,
         "status": "passed",

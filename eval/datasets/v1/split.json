@@ -357,8 +357,8 @@
       "variant_budget": 2
     }
   },
-  "holdout_cases_sha256": "9aa281ffe0b0f4c3ef0ef63b9c81de8727f3ea4dbf25371f540def9511a12db1",
-  "cases_sha256": "f6972782c478fa799453fd83058533aca7efe892d3507c6abe63f2ee8402bd94",
+  "holdout_cases_sha256": "e6ce947742a30419e3d8d2a95e4d20b9a39ac2d26bc8ba2c04a7fcc244f62afc",
+  "cases_sha256": "8591ac93c7fdd45e7fa681c004aeffb469229183a663ce9865b5b3a5c4b1ec42",
   "frozen_holdout": true,
   "note": "holdout 已冻结；本轮只做 schema/证据完整检查，不运行、不据其调参。"
 }

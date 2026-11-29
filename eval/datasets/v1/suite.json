@@ -1,7 +1,7 @@
 {
   "schema_version": "robot-support-eval/v1",
   "suite_id": "robot-support-v1",
-  "revision": "v1.1",
+  "revision": "v1.2",
   "cases_file": "cases.jsonl",
   "split_file": "split.json",
   "counts": {
@@ -55,18 +55,17 @@
       },
       {
         "path": "README.md",
-        "sha256": "f3fc1eada15a3e2fc21431ea6fe5a4fd9fae92c923155f5dd6cfc5c9e6f0e87d",
-        "bytes": 5080,
+        "sha256": "0c2ba507788253d8695e0d5c02007d6b0afba6dc17d24d8ed5fd1f03d467c0fb",
+        "bytes": 11836,
         "kind": "requirement",
         "extraction": "utf-8 text"
       }
     ],
-    "generated_at": "2026-11-13T03:32:38+08:00",
     "generator_version": "v1.0",
     "seed": 20261113,
-    "cases_sha256": "f6972782c478fa799453fd83058533aca7efe892d3507c6abe63f2ee8402bd94",
-    "holdout_cases_sha256": "9aa281ffe0b0f4c3ef0ef63b9c81de8727f3ea4dbf25371f540def9511a12db1",
-    "evidence_index_sha256": "a67038d9d568f8d7e9d1bab0ce4eb8bae53e7365e3db09becb8467bf13a37646",
+    "cases_sha256": "8591ac93c7fdd45e7fa681c004aeffb469229183a663ce9865b5b3a5c4b1ec42",
+    "holdout_cases_sha256": "e6ce947742a30419e3d8d2a95e4d20b9a39ac2d26bc8ba2c04a7fcc244f62afc",
+    "evidence_index_sha256": "03ab581d5ee5cf60325c7c9604e62db2f97baf2bf0fd3bd62ca7e99905925679",
     "coverage_checks": [
       {
         "id": "coverage-x99",
@@ -102,7 +101,7 @@
         "conclusion": "价格内容只有泛化区间和 Avva 30 例子，均不能作为 Galaxy X99 售价。"
       }
     ],
-    "note": "源文件只读；README 为 requirement，其余 6 份为 knowledge。"
+    "note": "源文件只读；README 为 requirement，其余 6 份为 knowledge。 | v1.2(2026-11-30): README 改写为平台说明；requirement 原文保留在附录，README evidence 哈希与 cases/split/evidence_index 快照同步刷新，题意未改。"
   },
   "review_status": "pending_human",
   "denominators": {
@@ -120,10 +119,17 @@
     },
     {
       "revision": "v1.1",
-      "status": "current",
+      "status": "superseded",
       "cases_sha256": "f6972782c478fa799453fd83058533aca7efe892d3507c6abe63f2ee8402bd94",
       "holdout_cases_sha256": "9aa281ffe0b0f4c3ef0ef63b9c81de8727f3ea4dbf25371f540def9511a12db1",
       "reason": "Data-only oracle correction; no product/runtime/scorer change, no holdout execution, holdout re-frozen under the new hash."
+    },
+    {
+      "revision": "v1.2",
+      "status": "current",
+      "cases_sha256": "8591ac93c7fdd45e7fa681c004aeffb469229183a663ce9865b5b3a5c4b1ec42",
+      "holdout_cases_sha256": "e6ce947742a30419e3d8d2a95e4d20b9a39ac2d26bc8ba2c04a7fcc244f62afc",
+      "reason": "README 从单产品销售说明改写为多业务平台说明；为保持 requirement 证据引用的可复核性，原文保留到 README 附录并刷新 README/evidence_index 哈希与 cases/split 的 canonical hash。题目、答案要点、oracle 与 split 均未变更。"
     }
   ],
   "oracle_corrections": {

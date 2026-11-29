@@ -1,4 +1,4 @@
-# Single-tenant cloud/demo deployment: backend is internal-only; nginx is the
+﻿# Single-tenant cloud/demo deployment: backend is internal-only; nginx is the
 # only published port and serves the native static product UI.
 #
 #   cp .env.docker.example .env.docker
@@ -24,7 +24,7 @@ services:
       RVS_KNOWLEDGE_DIR: "/assets/knowledge"
       RVS_MODEL_DIR: "/assets/models/bge-small-zh-v1.5"
       RVS_RAG_INDEX_DIR: "/assets/rag_index"
-      RVS_INSTANCE_NAME: "${RVS_INSTANCE_NAME:-扫地机器人售后客服}"
+      RVS_INSTANCE_NAME: "${RVS_INSTANCE_NAME:-Agent 平台}"
       # 业务包：平台按 id 加载 business/<id>/，换包只改这一行（=none 走纯 agent 模式）。
       RVS_BUSINESS_PACK: "${RVS_BUSINESS_PACK:-robot_vacuum}"
       RVS_ADMIN_TOKEN: "${RVS_ADMIN_TOKEN:?RVS_ADMIN_TOKEN is required}"
