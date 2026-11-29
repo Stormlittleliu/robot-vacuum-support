@@ -81,10 +81,12 @@ def _state_schema() -> dict[str, Any]:
     import sys
 
     runtime = ROOT / "runtime"
-    if str(runtime) not in sys.path:
-        sys.path.insert(0, str(runtime))
+    pack = ROOT / "business" / "robot_vacuum"
+    for path in (runtime, ROOT):
+        if str(path) not in sys.path:
+            sys.path.insert(0, str(path))
     try:
-        from robot_vacuum_support import questions, state
+        from business.robot_vacuum import questions, state
 
         public_keys = sorted(state.public_view(state.empty_state(now=0)).keys())
         return {
@@ -93,8 +95,8 @@ def _state_schema() -> dict[str, Any]:
             "public_view_keys": public_keys,
             "stable_state_keys": sorted(STABLE_STATE_KEYS),
             "questions_schema_version": getattr(questions, "QUESTION_SCHEMA_VERSION", None),
-            "state_module_sha256": sha256_file(runtime / "robot_vacuum_support" / "state.py"),
-            "questions_module_sha256": sha256_file(runtime / "robot_vacuum_support" / "questions.py"),
+            "state_module_sha256": sha256_file(pack / "state.py"),
+            "questions_module_sha256": sha256_file(pack / "questions.py"),
         }
     except Exception as exc:  # noqa: BLE001
         return {"error": f"{type(exc).__name__}: {exc}"}

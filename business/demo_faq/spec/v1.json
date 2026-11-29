@@ -1,0 +1,38 @@
+{
+  "schema_version": 2,
+  "name": "demo_faq",
+  "description": "最小示例 FAQ 助手：验证平台换装不同业务包",
+  "kind": "agent",
+  "tools": ["rag_summarize", "rag_retrieve"],
+  "system_prompt": "你是示例 FAQ 助手。只根据知识库回答；资料不足时说明不知道并追问。",
+  "prompt": null,
+  "cases_path": null,
+  "response_format": null,
+  "harness": {
+    "enable_todo": false,
+    "enable_summarization": false,
+    "tool_call_limit": null,
+    "token_budget": null
+  },
+  "policies": null,
+  "workflows": {
+    "agent": {
+      "nodes": [
+        {
+          "id": "agent",
+          "fn": "react_loop",
+          "args": {
+            "prompt": "",
+            "tools": ["rag_summarize", "rag_retrieve"],
+            "max_steps": 0,
+            "stop_when": "answer_has_citation"
+          }
+        }
+      ],
+      "inputs": [],
+      "outputs": [],
+      "edges": [["__start__", "agent"], ["agent", "__end__"]]
+    }
+  },
+  "provenance": null
+}

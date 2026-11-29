@@ -1,4 +1,4 @@
-# AGENTS.md（robot-vacuum-support）
+﻿# AGENTS.md（robot-vacuum-support）
 
 本文件是本仓库的长期改进原则。本仓库是独立发布工程，父工作区文档、计划与构建产物不随仓库提供；发布边界和父目录链接的处理见 [docs/standalone.md](docs/standalone.md)。进入本仓库先读项目 [README.md](README.md) 与 [docs/standalone.md](docs/standalone.md)，再按当前用户指示推进。已有授权跨会话有效，不重复索要确认；这不是新的审批门。
 
@@ -39,3 +39,11 @@
 - 人工审核：[docs/manual-review.md](docs/manual-review.md)
 - 本轮审核分析：[docs/review-round-1-analysis.md](docs/review-round-1-analysis.md)
 - 进度与边界：本仓库不包含父工作区计划；以 README、`docs/standalone.md` 和当前任务记录为准
+
+## 业务与平台分层（业务包）
+
+- 平台（`runtime/`、`product_ui/`、`deploy/`）不认识具体业务；业务在 `business/<pack_id>/`，由 `pack.json` + `plugin.py` 声明，平台只通过 `runtime/modules/business/protocol.py` 的契约调用。
+- 换业务 = 换 `RVS_BUSINESS_PACK` + 构建一次；`RVS_BUSINESS_PACK=none` 是纯 agent 模式。
+- 硬边界：平台代码不得 import `business.*`；一个包不得 import 另一个包（`tests/test_pack_boundary.py` 用 AST 强制）。
+- 每个包必须声明 `data_provenance`（`synthetic|public|licensed|internal`）；产物 manifest 与 `/api/health` 必须带出，评测报告也必须记录，禁止跨来源比较分数。
+- 新业务从 `business/_template` 复制；契约全文见 `docs/design/business-packs.md`。

@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """Tests for the formal v1 runner, scorers and Inspect adapter.
 
 These tests build a temporary two-case dataset; they do not read or modify
@@ -71,7 +71,7 @@ def _case(case_id: str, split: str, *, state: dict, claims: list[str] | None = N
 def _write_dataset(tmp_path: Path) -> Path:
     base = tmp_path / "v1"
     base.mkdir()
-    state_hash = _sha(ROOT / "runtime" / "robot_vacuum_support" / "state.py")
+    state_hash = _sha(ROOT / "business" / "robot_vacuum" / "state.py")
     cases = [
         _case(
             "dev-1",
@@ -93,7 +93,7 @@ def _write_dataset(tmp_path: Path) -> Path:
         "counts": {"development": 1, "holdout": 1},
         "source_snapshot": {
             "generated_at": "2026-11-13",
-            "runtime/robot_vacuum_support/state.py": state_hash,
+            "business/robot_vacuum/state.py": state_hash,
             "spec_version": "3",
         },
         "review_status": "pending_human",

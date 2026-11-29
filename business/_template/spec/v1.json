@@ -1,0 +1,38 @@
+{
+  "schema_version": 2,
+  "name": "my_agent",
+  "description": "新业务包脚手架场景",
+  "kind": "agent",
+  "tools": ["rag_summarize", "rag_retrieve"],
+  "system_prompt": "你是业务助手。只根据知识库回答；资料不足时说明不知道并追问。",
+  "prompt": null,
+  "cases_path": null,
+  "response_format": null,
+  "harness": {
+    "enable_todo": false,
+    "enable_summarization": false,
+    "tool_call_limit": null,
+    "token_budget": null
+  },
+  "policies": null,
+  "workflows": {
+    "agent": {
+      "nodes": [
+        {
+          "id": "agent",
+          "fn": "react_loop",
+          "args": {
+            "prompt": "",
+            "tools": ["rag_summarize", "rag_retrieve"],
+            "max_steps": 0,
+            "stop_when": "answer_has_citation"
+          }
+        }
+      ],
+      "inputs": [],
+      "outputs": [],
+      "edges": [["__start__", "agent"], ["agent", "__end__"]]
+    }
+  },
+  "provenance": null
+}

@@ -204,7 +204,7 @@ def _find_hash_for_state(snapshot: Any) -> list[tuple[str, str]]:
                         ("p1" in lowered and "state" in lowered)
                         or "state_sha256" in lowered
                         or "state_hash" in lowered
-                        or lowered.endswith("robot_vacuum_support/state.py")
+                        or lowered.endswith("robot_vacuum/state.py")
                         or lowered.endswith("state.py")
                     ):
                         found.append((child_path, child.lower()))
@@ -354,7 +354,7 @@ def validate_dataset(
         error("suite.counts must declare development/holdout counts")
 
     # P1 state snapshot: compare actual source hash with any declared hash.
-    actual_state = ROOT / "runtime" / "robot_vacuum_support" / "state.py"
+    actual_state = ROOT / "business" / "robot_vacuum" / "state.py"
     actual_state_hash = _sha256_file(actual_state) if actual_state.is_file() else None
     declared_state = _find_hash_for_state(suite.get("source_snapshot"))
     matched = (
@@ -370,14 +370,14 @@ def validate_dataset(
         "source": "declared_source_snapshot" if declared_state else "computed_at_run_start",
     }
     if actual_state_hash is None:
-        error("runtime/robot_vacuum_support/state.py is missing")
+        error("business/robot_vacuum/state.py is missing")
     elif not declared_state:
         warn(
             "source_snapshot has no P1 state hash; the runner will compute and record "
             "the current state.py hash at run start"
         )
     elif not matched:
-        error("source_snapshot P1 state hash does not match runtime/robot_vacuum_support/state.py; rebuild/refresh snapshot")
+        error("source_snapshot P1 state hash does not match business/robot_vacuum/state.py; rebuild/refresh snapshot")
 
     # cases.jsonl
     cases: list[dict[str, Any]] = []
@@ -1027,7 +1027,7 @@ def _base_row(case: dict[str, Any], *, mode: str, bucket: str) -> dict[str, Any]
 
 
 def run_state_case(case: dict[str, Any], *, now_base: float | None = None) -> dict[str, Any]:
-    from robot_vacuum_support import state as support
+    from business.robot_vacuum import state as support
 
     row = _base_row(case, mode="state", bucket="fault" if (case.get("setup") or {}).get("kind") == "fault_injection" else "qa")
     if (case.get("setup") or {}).get("kind") == "fault_injection":
@@ -1494,8 +1494,8 @@ def _build_live_artifact(run_dir: Path) -> dict[str, Any]:
         creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         timeout=180,
     )
-    state_source = ROOT / "runtime" / "robot_vacuum_support" / "state.py"
-    built_state_source = bundle / "runtime" / "robot_vacuum_support" / "state.py"
+    state_source = ROOT / "business" / "robot_vacuum" / "state.py"
+    built_state_source = bundle / "business" / "robot_vacuum" / "state.py"
     state_hash = _sha256_file(state_source)
     built_state_hash = _sha256_file(built_state_source) if built_state_source.is_file() else None
     return {
@@ -1925,7 +1925,7 @@ def _save_run(
 
 def _state_schema_version() -> int | None:
     try:
-        from robot_vacuum_support import state
+        from business.robot_vacuum import state
 
         return int(getattr(state, "SCHEMA_VERSION", 0) or 0) or None
     except Exception:  # noqa: BLE001
@@ -2042,7 +2042,7 @@ def run_state(
         selection=selection_payload,
         extra={
             "state_runtime": {
-                "module": "robot_vacuum_support.state",
+                "module": "business.robot_vacuum.state",
                 "functions": ["apply_user_turn", "apply_assistant_turn"],
                 "schema_version": _state_schema_version(),
             }
@@ -2193,7 +2193,7 @@ def run_live(
             status="needs_configuration",
             live=preflight,
             selection=selection_payload,
-            extra={"needs_configuration": ["runtime/robot_vacuum_support/state.py must match the declared snapshot"]},
+            extra={"needs_configuration": ["business/robot_vacuum/state.py must match the declared snapshot"]},
         )
     if env_file is None:
         rows = [
