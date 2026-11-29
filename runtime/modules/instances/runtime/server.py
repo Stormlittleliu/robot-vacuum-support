@@ -122,23 +122,77 @@ except ImportError:  # artifact runtime is flat (server/store/worker on sys.path
         ticket_view,
     )
 
-try:  # project-owned business policy; generic artifacts may not ship it
-    from robot_vacuum_support import execution as support_execution
-    from robot_vacuum_support.state import (
-        handoff_summary as support_handoff_summary,
-        load_state as support_load_state,
-        public_view as support_public_view,
-    )
+# 业务包：平台只通过 modules.business 契约认识业务，不 import 具体业务模块。
+# 默认加载仓库自带的 robot_vacuum 示例包；RVS_BUSINESS_PACK=<id> 切包，
+# =none 表示纯 agent 模式（generic），此时 support 相关字段全部降级为 null。
+def _load_business_pack():
+    try:
+        from modules.business.registry import resolve_pack
+    except ImportError:  # pragma: no cover - very old artifact without the contract
+        return None
+    try:
+        return resolve_pack(default="robot_vacuum")
+    except Exception:  # noqa: BLE001 - 业务包坏了也不能让平台起不来
+        import logging
 
-    SUPPORT_ENABLED = True
-    _SUPPORT_INTERPRETER = support_execution.default_interpreter()
-except ImportError:  # pragma: no cover - generic runtime fallback
-    SUPPORT_ENABLED = False
-    _SUPPORT_INTERPRETER = None
-    support_execution = None  # type: ignore
-    support_handoff_summary = None  # type: ignore
-    support_load_state = None  # type: ignore
-    support_public_view = None  # type: ignore
+        logging.getLogger("rvs.business").exception("业务包加载失败，降级为 generic 模式")
+        return None
+
+
+_BUSINESS_PACK = _load_business_pack()
+_PACK_IMPL = _BUSINESS_PACK.pack if _BUSINESS_PACK is not None else None
+
+
+def _apply_pack_asset_defaults() -> None:
+    """让随包分发的语料/索引成为默认资产目录（部署挂载仍是最高优先级）。
+
+    共享资产卷（``RVS_KNOWLEDGE_DIR`` 等）照旧可用；只有当 pack 真的自带目录
+    且运维没有显式配置环境变量时，才把它设为默认，避免覆盖部署选择。
+    """
+    if _BUSINESS_PACK is None:
+        return
+    for kind, env_name in (
+        ("knowledge", "RVS_KNOWLEDGE_DIR"),
+        ("rag_index", "RVS_RAG_INDEX_DIR"),
+    ):
+        path = _BUSINESS_PACK.asset_dir(kind)
+        if path is not None and not str(os.getenv(env_name, "") or "").strip():
+            os.environ[env_name] = str(path)
+
+
+_apply_pack_asset_defaults()
+support_execution = getattr(_PACK_IMPL, "execution", None)
+support_load_state = getattr(_PACK_IMPL, "load_state", None)
+support_public_view = getattr(_PACK_IMPL, "public_view", None)
+support_handoff_summary = getattr(_PACK_IMPL, "handoff_summary", None)
+
+#: typed 售后状态是业务包的可选能力；缺任何一个钩子就走 generic 路径。
+SUPPORT_ENABLED = bool(
+    _BUSINESS_PACK is not None
+    and getattr(_BUSINESS_PACK, "manifest") is not None
+    and _BUSINESS_PACK.manifest.capability("typed_support_state")
+    and support_execution is not None
+    and support_load_state is not None
+    and support_public_view is not None
+    and support_handoff_summary is not None
+)
+_SUPPORT_INTERPRETER = support_execution.default_interpreter() if SUPPORT_ENABLED else None
+
+
+def _business_pack_info() -> dict[str, Any]:
+    """业务包身份（公开安全：不含路径、凭据；含数据来源声明）。"""
+    if _BUSINESS_PACK is None:
+        return {"pack_id": None, "mode": "generic", "version": None}
+    manifest = _BUSINESS_PACK.manifest
+    return {
+        "pack_id": manifest.pack_id,
+        "display_name": manifest.display_name,
+        "version": manifest.version,
+        "mode": "pack",
+        "data_provenance": dict(manifest.data_provenance),
+        "ui": dict(manifest.ui),
+        "capabilities": dict(manifest.capabilities),
+    }
 
 try:
     from core.observability.turn_usage import TurnUsage
@@ -578,6 +632,18 @@ def _health(config) -> dict:
             "admin_auth": admin_auth_mode(),
             "user_auth": access_auth_mode(),
             "static_ui": static_hosting_enabled(),
+            # 业务包身份与数据来源：接入方据此判断这是演示数据还是真实数据。
+            "business_pack": (
+                _BUSINESS_PACK.manifest.pack_id if _BUSINESS_PACK is not None else None
+            ),
+            "business_pack_version": (
+                _BUSINESS_PACK.manifest.version if _BUSINESS_PACK is not None else None
+            ),
+            "data_provenance": (
+                _BUSINESS_PACK.manifest.data_provenance.get("kind")
+                if _BUSINESS_PACK is not None
+                else None
+            ),
         },
     }
 
@@ -679,6 +745,7 @@ def create_app(config) -> FastAPI:
     app.state.handoff = handoff
     app.state.metrics = metrics
     app.state.audit = audit
+    app.state.business_pack = _BUSINESS_PACK
     # M4.2: application-level ban for repeated credential failures.  Disabled
     # when no token is configured (local/test mode), tunable through
     # RVS_AUTH_FAIL_LIMIT/WINDOW/BAN, state owned by this app instance only.
@@ -1047,6 +1114,8 @@ def create_app(config) -> FastAPI:
             "workflows": list(config.workflows),
             "default_workflow": config.default_workflow,
             "api_version": "v1",
+            # 业务包：换 pack 后 UI 的标题/欢迎语/示例问题从这里读，平台不写死业务文案。
+            "business_pack": _business_pack_info(),
             # Frontend is served by the same origin (nginx) in a separated
             # deployment; never advertise an internal bind address here.
             "frontend_url": "/",

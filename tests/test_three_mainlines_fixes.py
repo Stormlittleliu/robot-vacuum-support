@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """Targeted auxiliary checks for the three-mainlines fixes.
 
 These tests only protect the specific mechanisms changed in this round.  They
@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / "runtime"))
 from core import paths as core_paths  # noqa: E402
 from core.llm import errors as llm_errors  # noqa: E402
 from core.observability.redact import redact_text  # noqa: E402
-from robot_vacuum_support import state as support  # noqa: E402
+from business.robot_vacuum import state as support  # noqa: E402
 
 
 def _model_dir(path: Path) -> Path:

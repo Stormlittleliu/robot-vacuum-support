@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "pack_id": "robot_vacuum",
+  "display_name": "扫地机器人售后客服",
+  "version": "5.0.0",
+  "scenario": {
+    "name": "robot_vacuum",
+    "spec": "spec/v4.json",
+    "default_workflow": "agent"
+  },
+  "entrypoint": "plugin:RobotVacuumPack",
+  "tools": ["rag_summarize", "rag_retrieve"],
+  "assets": {
+    "models": ["bge-small-zh-v1.5"],
+    "provisioned": ["knowledge", "rag_index"]
+  },
+  "prompts": {},
+  "eval": {
+    "adapter": "eval/adapter.py"
+  },
+  "ui": {
+    "title": "扫地机器人售后客服",
+    "welcome": "你好，我是扫地机器人售后助手。可以说说具体现象，或直接问我使用/保养问题。",
+    "empty_state": "还没有会话，发送一条消息开始。",
+    "badge": "演示数据（synthetic）",
+    "examples": [
+      "扫地机器人撞墙怎么办？",
+      "滤网多久换一次？",
+      "回充失败，充不上电，已经清理过充电座周围的杂物了"
+    ]
+  },
+  "data_provenance": {
+    "kind": "synthetic",
+    "sources": [
+      {
+        "name": "项目自带演示语料与自著售后资料",
+        "license": "project-original",
+        "reviewed_by": null
+      }
+    ],
+    "notes": "演示用数据，不代表任何真实厂商政策；第三方科普语料仓库不再分发。"
+  },
+  "capabilities": {
+    "typed_support_state": true,
+    "handoff": true,
+    "admin_console": true,
+    "tools": true,
+    "rag": true
+  }
+}

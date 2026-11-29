@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """Diagnostic scope oracle tests (development only).
 
 Covers observation -> capability scope -> hypothesis -> closure, the
@@ -15,9 +15,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "runtime"))
 
-from robot_vacuum_support import diagnostic_scope as scope  # noqa: E402
-from robot_vacuum_support import interpretation as interp  # noqa: E402
-from robot_vacuum_support import state as support  # noqa: E402
+from business.robot_vacuum import diagnostic_scope as scope  # noqa: E402
+from business.robot_vacuum import interpretation as interp  # noqa: E402
+from business.robot_vacuum import state as support  # noqa: E402
 
 S1 = "自动回充还是失败，但我手动把机器人放到充电座上就能充电。是不是证明触点问题已经解决，接下来不用管了？"
 S2 = "我已经清了充电座周围，手动放回可以充电，但还没试过让它自己回去。现在能确定就是遮挡造成的吗？"

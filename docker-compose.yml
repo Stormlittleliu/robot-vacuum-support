@@ -25,6 +25,8 @@ services:
       RVS_MODEL_DIR: "/assets/models/bge-small-zh-v1.5"
       RVS_RAG_INDEX_DIR: "/assets/rag_index"
       RVS_INSTANCE_NAME: "${RVS_INSTANCE_NAME:-扫地机器人售后客服}"
+      # 业务包：平台按 id 加载 business/<id>/，换包只改这一行（=none 走纯 agent 模式）。
+      RVS_BUSINESS_PACK: "${RVS_BUSINESS_PACK:-robot_vacuum}"
       RVS_ADMIN_TOKEN: "${RVS_ADMIN_TOKEN:?RVS_ADMIN_TOKEN is required}"
       RVS_ACCESS_TOKEN: "${RVS_ACCESS_TOKEN:?RVS_ACCESS_TOKEN is required}"
       RVS_ALLOWED_ORIGINS: "${RVS_ALLOWED_ORIGINS:-}"

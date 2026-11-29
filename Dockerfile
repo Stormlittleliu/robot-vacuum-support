@@ -40,6 +40,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --chown=rvs:rvs runtime /app/runtime
+COPY --chown=rvs:rvs business /app/business
 COPY --chown=rvs:rvs robot_vacuum /app/robot_vacuum
 COPY --chown=rvs:rvs product_ui /app/product_ui
 COPY --chown=rvs:rvs project.json README.md /app/

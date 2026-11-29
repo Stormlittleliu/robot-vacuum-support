@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """Thin adapter for the rotating-mainline acceptance set.
 
 This is deliberately not a new eval framework.  It reuses the existing live
@@ -230,12 +230,12 @@ def artifact_snapshot(artifact: Path) -> dict[str, Any]:
         return {"ok": False, "error": "manifest_missing", "artifact": str(artifact)}
     manifest = read_json(manifest_path)
     key_files = [
-        "runtime/robot_vacuum_support/state.py",
-        "runtime/robot_vacuum_support/diagnostic_scope.py",
-        "runtime/robot_vacuum_support/interpretation.py",
-        "runtime/robot_vacuum_support/actions.py",
-        "runtime/robot_vacuum_support/questions.py",
-        "runtime/robot_vacuum_support/routing.py",
+        "business/robot_vacuum/state.py",
+        "business/robot_vacuum/diagnostic_scope.py",
+        "business/robot_vacuum/interpretation.py",
+        "business/robot_vacuum/actions.py",
+        "business/robot_vacuum/questions.py",
+        "business/robot_vacuum/routing.py",
     ]
     hashes = {}
     for rel in key_files:

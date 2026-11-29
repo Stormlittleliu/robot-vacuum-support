@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """Bounded product closed-loop smoke (recharge mainline, 2026-11-15).
 
 One combined command:
@@ -154,9 +154,9 @@ def artifact_check(artifact: Path) -> dict[str, Any]:
 def artifact_evidence(artifact: Path) -> dict[str, Any]:
     manifest = read_json(artifact / "manifest.json")
     key_files = [
-        "runtime/robot_vacuum_support/state.py",
-        "runtime/robot_vacuum_support/diagnostic_scope.py",
-        "runtime/robot_vacuum_support/actions.py",
+        "business/robot_vacuum/state.py",
+        "business/robot_vacuum/diagnostic_scope.py",
+        "business/robot_vacuum/actions.py",
         "runtime/modules/instances/runtime/server.py",
         "product_ui/index.html",
     ]

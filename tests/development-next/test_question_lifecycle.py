@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """Development tests for question lifecycle + cost routing.
 
 These are same-family migration checks and counterexamples.  They are explicitly
@@ -18,10 +18,10 @@ sys.path.insert(0, str(ROOT / "runtime"))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from core.observability.turn_usage import TurnUsage  # noqa: E402
-from robot_vacuum_support import interpretation as interp  # noqa: E402
-from robot_vacuum_support import questions  # noqa: E402
-from robot_vacuum_support import routing  # noqa: E402
-from robot_vacuum_support import state as support  # noqa: E402
+from business.robot_vacuum import interpretation as interp  # noqa: E402
+from business.robot_vacuum import questions  # noqa: E402
+from business.robot_vacuum import routing  # noqa: E402
+from business.robot_vacuum import state as support  # noqa: E402
 
 CASES_PATH = Path(__file__).with_name("cases.json")
 

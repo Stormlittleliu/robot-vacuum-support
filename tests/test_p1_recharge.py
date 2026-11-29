@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """P1-03/P1-04 development tests (run only this file, not the whole repo)."""
 from __future__ import annotations
 
@@ -18,8 +18,8 @@ from langchain_core.documents import Document  # noqa: E402
 from core.tools.rag import evidence as rag_evidence  # noqa: E402
 from core.tools.rag.service import RagSummarizeService  # noqa: E402
 from core.tools.rag.tools import build_rag_tools  # noqa: E402
-from robot_vacuum_support import state as support_state  # noqa: E402
-from robot_vacuum_support.evidence import review  # noqa: E402
+from business.robot_vacuum import state as support_state  # noqa: E402
+from business.robot_vacuum.evidence import review  # noqa: E402
 from recharge_cases import CASES  # noqa: E402
 
 
@@ -269,7 +269,7 @@ class StoreTests(unittest.TestCase):
 
     def test_legacy_session_lazy_state_and_restart(self):
         self.assertIsNone(self.store.load_support_state(self.session))
-        from robot_vacuum_support import state as support
+        from business.robot_vacuum import state as support
 
         state = support.load_state(None)
         result = support.apply_user_turn(state, "回充失败", "m1", now=1)
@@ -283,7 +283,7 @@ class StoreTests(unittest.TestCase):
 
     def test_session_isolation_and_corrupt_file(self):
         other = self.store.create()["session_id"]
-        from robot_vacuum_support import state as support
+        from business.robot_vacuum import state as support
 
         state = support.apply_user_turn(support.empty_state(), "充不上电", "m1", now=1)["state"]
         self.store.save_support_state(self.session, state)
@@ -294,7 +294,7 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(support.public_view(support.load_state(None))["active_case"], None)
 
     def test_concurrent_saves_are_valid_json(self):
-        from robot_vacuum_support import state as support
+        from business.robot_vacuum import state as support
 
         base = support.apply_user_turn(support.empty_state(), "充不上电", "m1", now=1)["state"]
         errors = []

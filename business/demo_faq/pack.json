@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "pack_id": "demo_faq",
+  "display_name": "示例 FAQ 助手",
+  "version": "1.0.0",
+  "scenario": {
+    "name": "demo_faq",
+    "spec": "spec/v1.json",
+    "default_workflow": "agent"
+  },
+  "entrypoint": "plugin:DemoFaqPack",
+  "tools": [],
+  "assets": {
+    "knowledge_dir": "knowledge"
+  },
+  "prompts": {},
+  "eval": {},
+  "ui": {
+    "title": "示例 FAQ 助手",
+    "welcome": "你好，我可以回答演示语料里的问题。",
+    "empty_state": "还没有会话，发送一条消息开始。",
+    "badge": "演示数据（synthetic）",
+    "examples": ["这个助手支持哪些问题？", "你的知识来自哪里？"]
+  },
+  "data_provenance": {
+    "kind": "synthetic",
+    "sources": [
+      {
+        "name": "demo_faq 自带演示语料",
+        "license": "project-original",
+        "reviewed_by": null
+      }
+    ],
+    "notes": "最小参考包：只用于验证平台可以换装不同业务，不代表任何真实业务事实。"
+  },
+  "capabilities": {
+    "tools": false,
+    "rag": true
+  }
+}

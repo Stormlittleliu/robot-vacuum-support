@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "pack_id": "my_agent",
+  "display_name": "我的业务助手",
+  "version": "0.1.0",
+  "scenario": {
+    "name": "my_agent",
+    "spec": "spec/v1.json",
+    "default_workflow": "agent"
+  },
+  "entrypoint": "plugin:MyAgentPack",
+  "tools": [],
+  "assets": {
+    "knowledge_dir": "knowledge"
+  },
+  "prompts": {},
+  "eval": {},
+  "ui": {
+    "title": "我的业务助手",
+    "welcome": "你好，我可以帮你处理本业务的问题。",
+    "empty_state": "还没有会话，发送一条消息开始。",
+    "badge": "演示数据（synthetic）",
+    "examples": []
+  },
+  "data_provenance": {
+    "kind": "synthetic",
+    "sources": [{"name": "待补充", "license": "unknown", "reviewed_by": null}],
+    "notes": "脚手架：接入真实数据前请把 kind 改成 licensed/internal 并写清来源。"
+  },
+  "capabilities": {
+    "tools": false,
+    "rag": true
+  }
+}

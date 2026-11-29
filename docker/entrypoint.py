@@ -79,6 +79,7 @@ def source_fingerprint(app_root: Path = APP_ROOT) -> str:
     digest = hashlib.sha256()
     roots = [
         app_root / "runtime",
+        app_root / "business",
         app_root / "robot_vacuum",
         app_root / "product_ui",
     ]
@@ -192,6 +193,10 @@ def _build_artifact(fingerprint: str) -> Path:
     runtime_root = APP_ROOT / "runtime"
     if str(runtime_root) not in sys.path:
         sys.path.insert(0, str(runtime_root))
+    # 业务包（business/<pack_id>/）在仓库根；平台按 RVS_BUSINESS_PACK 加载，
+    # 因此仓库根也必须在 import 路径上。
+    if str(APP_ROOT) not in sys.path:
+        sys.path.insert(0, str(APP_ROOT))
     from modules.artifacts.project import build_project  # noqa: PLC0415
 
     build_root = DATA_ROOT / "build" / "artifacts"

@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """Small development runner for the recharge state (not a formal benchmark).
 
 Usage (source cwd, no main-repo PYTHONPATH)::
@@ -26,7 +26,7 @@ sys.path.insert(0, str(ROOT / "runtime"))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from recharge_cases import CASES  # noqa: E402
-from robot_vacuum_support import state as support  # noqa: E402
+from business.robot_vacuum import state as support  # noqa: E402
 
 
 def play(turns):

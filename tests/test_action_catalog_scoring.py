@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """Scoring contract for the shared runtime action catalogue.
 
 The scorer must not keep a second hard-coded action list: ``replace_dock`` and
@@ -20,7 +20,7 @@ for path in (ROOT, RUNTIME):
         sys.path.insert(0, str(path))
 
 from eval import scorers  # noqa: E402
-from robot_vacuum_support.actions import ACTION_CATALOG, ACTION_IDS  # noqa: E402
+from business.robot_vacuum.actions import ACTION_CATALOG, ACTION_IDS  # noqa: E402
 
 
 def _view(*, tried: list[dict] | None = None, not_tried: list[dict] | None = None) -> dict:

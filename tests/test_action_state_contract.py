@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """Development oracle tests for the action-state contract.
 
 These are same-family/counterexample checks, not holdout and not a success rate.
@@ -15,11 +15,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "runtime"))
 
-from robot_vacuum_support import actions  # noqa: E402
-from robot_vacuum_support import interpretation  # noqa: E402
-from robot_vacuum_support import questions  # noqa: E402
-from robot_vacuum_support import routing  # noqa: E402
-from robot_vacuum_support import state as support  # noqa: E402
+from business.robot_vacuum import actions  # noqa: E402
+from business.robot_vacuum import interpretation  # noqa: E402
+from business.robot_vacuum import questions  # noqa: E402
+from business.robot_vacuum import routing  # noqa: E402
+from business.robot_vacuum import state as support  # noqa: E402
 
 
 def play(turns, interpretation_by_turn=None):

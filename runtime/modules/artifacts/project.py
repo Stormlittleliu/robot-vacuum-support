@@ -115,6 +115,33 @@ def _is_secret_name(name: str) -> bool:
     return Path(lower).suffix in _SECRET_SUFFIXES
 
 
+def _business_pack_metadata(project_root: Path) -> dict[str, Any]:
+    """构建期记录业务包身份与数据来源（``docs/design/business-packs.md`` §6）。
+
+    只读 ``pack.json``，不 import 业务代码：构建不应该执行业务模块。
+    ``RVS_BUSINESS_PACK=none`` 表示刻意构建一个不带业务的 generic 产物。
+    """
+    pack_id = str(os.environ.get("RVS_BUSINESS_PACK", "") or "robot_vacuum").strip()
+    if not pack_id or pack_id.lower() == "none":
+        return {"pack_id": None, "mode": "generic"}
+    manifest_path = project_root / "business" / pack_id / "pack.json"
+    payload: dict[str, Any] = {"pack_id": pack_id, "mode": "pack"}
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        payload["mode"] = "missing"
+        return payload
+    payload.update(
+        {
+            "display_name": data.get("display_name"),
+            "version": data.get("version"),
+            "data_provenance": data.get("data_provenance"),
+            "capabilities": data.get("capabilities") or {},
+        }
+    )
+    return payload
+
+
 def _is_excluded(relative: Path, *, is_dir: bool, scope: str) -> bool:
     """按源内相对路径判断是否排除；scope = artifact/spec/runtime/frontend/assets。"""
     parts = relative.parts
@@ -992,6 +1019,19 @@ def build_project(
         runtime.mkdir(parents=True, exist_ok=True)
         _copy_tree(runtime_source, runtime, base=project_root, scope="runtime")
 
+        # 业务包（business/<pack_id>/）：平台代码与业务分离，构建产物必须带上，
+        # 否则 artifact 里 server.py 找不到业务包（RVS_BUSINESS_PACK 会降级为 generic）。
+        # RVS_BUSINESS_PACK=none 时刻意构建不带业务的 generic 产物。
+        business_pack = _business_pack_metadata(project_root)
+        business_source = project_root / "business"
+        if business_pack.get("pack_id") and business_source.is_dir():
+            _copy_tree(
+                business_source,
+                bundle / "business",
+                base=project_root,
+                scope="business",
+            )
+
         files: list[str] = []
         _copy_spec(
             project_root=project_root,
@@ -1100,6 +1140,8 @@ def build_project(
             },
             "dependencies_not_included": dependencies,
             "needs_configuration": needs,
+            # 业务包身份：换 pack 后产物 manifest 与 /api/health 都能追溯到数据来源。
+            "business_pack": business_pack,
             "required_assets": required_assets,
             "files": files,
             "assets": assets,

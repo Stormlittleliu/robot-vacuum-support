@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """Live acceptance adapter for three-mainlines-v1.
 
 The product under test is the already-running isolated Docker compose project
@@ -218,9 +218,9 @@ def source_fingerprint() -> dict[str, Any]:
         "docker/entrypoint.py",
         "runtime/config/rag.yml",
         "runtime/config/chroma.yml",
-        "runtime/robot_vacuum_support/state.py",
-        "runtime/robot_vacuum_support/interpretation.py",
-        "runtime/robot_vacuum_support/actions.py",
+        "business/robot_vacuum/state.py",
+        "business/robot_vacuum/interpretation.py",
+        "business/robot_vacuum/actions.py",
         "robot_vacuum/v4.json",
     ]
     try:
