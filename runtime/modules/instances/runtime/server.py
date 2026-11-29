@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import logging
 import mimetypes
 import os
 import queue
@@ -32,6 +33,8 @@ try:
         access_token_from_request,
         admin_auth_mode,
         allowed_origins_from_env,
+        authenticate_access,
+        authenticate_admin,
         bearer_token,
         client_ip,
         configured_token,
@@ -57,6 +60,7 @@ try:
     )
     from .audit import AuditLog
     from .auth_guard import AuthFailureLimiter
+    from .auth_store import AuthStore, AuthSubject
     from .http_obs import RequestLogMiddleware, get_request_id
     from .metrics import PROMETHEUS_CONTENT_TYPE, MetricsRegistry
     from .handoff import (
@@ -77,6 +81,8 @@ except ImportError:  # artifact runtime is flat (server/store/worker on sys.path
         access_token_from_request,
         admin_auth_mode,
         allowed_origins_from_env,
+        authenticate_access,
+        authenticate_admin,
         bearer_token,
         client_ip,
         configured_token,
@@ -102,6 +108,7 @@ except ImportError:  # artifact runtime is flat (server/store/worker on sys.path
     )
     from audit import AuditLog  # type: ignore
     from auth_guard import AuthFailureLimiter  # type: ignore
+    from auth_store import AuthStore, AuthSubject  # type: ignore
     from http_obs import RequestLogMiddleware, get_request_id  # type: ignore
     from metrics import PROMETHEUS_CONTENT_TYPE, MetricsRegistry  # type: ignore
     from handoff import (  # type: ignore
@@ -218,6 +225,15 @@ class AdminCloseBody(BaseModel):
     request_id: str | None = None
 
 
+class AdminUserCreate(BaseModel):
+    """M4.3: create one hashed credential (the token is returned only once)."""
+
+    role: str = "user"
+    subject_id: str | None = None
+    expires_at: str | None = None
+    note: str = ""
+
+
 class ApiModel(BaseModel):
     """Response-model base that keeps forward-compatible extra fields."""
 
@@ -332,6 +348,8 @@ def _error(status_code: int, code: str, message: str) -> None:
     raise HTTPException(status_code=status_code, detail={"code": code, "message": message})
 
 
+_LOG = logging.getLogger("rvs.instance")
+
 API_ERROR_RESPONSES = {
     400: {"model": ErrorResponse, "description": "请求不合法"},
     401: {"model": ErrorResponse, "description": "缺少或无效的 Bearer token"},
@@ -377,20 +395,31 @@ def _require_write(request: Request) -> None:
         _error(415, "json_required", "写入请求必须使用 application/json")
 
 
-def _admin_has_valid_token(request: Request) -> bool:
+def _authenticate_admin(request: Request, store=None) -> AuthSubject | None:
+    """C6: the only admin-credential path.
+
+    Store-backed hashed subjects come first (revocation/expiry/rotation are
+    honoured); a deployment whose credential file could not be loaded keeps
+    working through the legacy shared env token.
+    """
+    if store is not None:
+        return authenticate_admin(request, store)
     expected = configured_token(ADMIN_TOKEN_ENV)
-    if not expected:
-        return False
-    return constant_time_equals(
-        bearer_token(request.headers.get("authorization")), expected
-    )
+    token = bearer_token(request.headers.get("authorization"))
+    if expected and token and constant_time_equals(token, expected):
+        return AuthSubject("legacy-admin", "admin", "legacy_env")
+    return None
 
 
-def _access_has_valid_token(request: Request) -> bool:
+def _authenticate_access(request: Request, store=None) -> AuthSubject | None:
+    """C6: the only visitor-credential path (any unrevoked, unexpired subject)."""
+    if store is not None:
+        return authenticate_access(request, store)
     expected = configured_token(ACCESS_TOKEN_ENV)
-    if not expected:
-        return True
-    return constant_time_equals(access_token_from_request(request), expected)
+    token = access_token_from_request(request)
+    if expected and token and constant_time_equals(token, expected):
+        return AuthSubject("legacy-access", "user", "legacy_env")
+    return None
 
 
 def _auth_error(status_code: int, code: str, message: str) -> JSONResponse:
@@ -659,6 +688,30 @@ def create_app(config) -> FastAPI:
         auth_limiter = AuthFailureLimiter.disabled()
     app.state.auth_limiter = auth_limiter
 
+    # M4.3: per-user credentials live beside the audit log under the /data
+    # volume, so the daily backup already carries them.  Legacy
+    # RVS_ADMIN_TOKEN/RVS_ACCESS_TOKEN bootstrap legacy-admin/legacy-access on
+    # first start, which keeps an existing deployment working with no migration.
+    try:
+        auth_store = AuthStore(audit_root)
+    except Exception:  # noqa: BLE001 - never block startup on the credential file
+        _LOG.exception("auth store unavailable; falling back to the env tokens")
+        auth_store = None
+    app.state.auth_store = auth_store
+    #: Visitor auth is required when a shared visitor token is configured or the
+    #: credential file already holds a real subject (``rvsctl user add``).  A
+    #: bare local deployment stays open, exactly as it was before 4.3 — the
+    #: legacy-admin bootstrap alone must not close the visitor API.
+    access_required = bool(configured_token(ACCESS_TOKEN_ENV))
+    if not access_required and auth_store is not None:
+        try:
+            access_required = any(
+                not (item.is_admin and item.source == "legacy_env")
+                for item in auth_store.list()
+            )
+        except Exception:  # noqa: BLE001 - never block startup on the file
+            access_required = False
+
     _SESSION_PATH = re.compile(r"^/api(?:/v1)?/sessions/([^/]+)")
 
     def _route_label(path: str) -> str:
@@ -713,6 +766,18 @@ def create_app(config) -> FastAPI:
     def _set_subject(request: Request, kind: str, ident: str) -> None:
         request.state.rvs_subject_kind = kind
         request.state.rvs_subject_id = ident
+
+    def _owner_filter(request: Request) -> str | None:
+        """Owner a request may see; ``None`` means "no ownership filter".
+
+        Admin, system and anonymous/local-mode callers keep the historical
+        shared view.  A real user only sees their own sessions, plus legacy
+        unowned ones when that user is the configured ``RVS_LEGACY_OWNER``.
+        """
+        kind = getattr(request.state, "rvs_subject_kind", None)
+        if kind in {None, "admin", "anonymous", "system"}:
+            return None
+        return getattr(request.state, "rvs_subject_id", None) or None
 
     def _client_ip_of(request: Request) -> str | None:
         """Real client address for audit/rate limiting.
@@ -834,7 +899,12 @@ def create_app(config) -> FastAPI:
             limited = _auth_failure_limited(request)
             if limited is not None:
                 return limited
-            if configured_token(ADMIN_TOKEN_ENV) and not _admin_has_valid_token(request):
+            subject = (
+                _authenticate_admin(request, auth_store)
+                if configured_token(ADMIN_TOKEN_ENV)
+                else None
+            )
+            if configured_token(ADMIN_TOKEN_ENV) and subject is None:
                 auth_limiter.note_failure("ip", _client_ip_of(request) or "unknown")
                 _audit_safe(
                     actor_type="anonymous",
@@ -851,12 +921,12 @@ def create_app(config) -> FastAPI:
                     "admin_unauthorized",
                     "需要有效的人工后台 Bearer token",
                 )
-            if configured_token(ADMIN_TOKEN_ENV):
+            if subject is not None:
                 auth_limiter.note_success("ip", _client_ip_of(request) or "unknown")
-                _set_subject(request, "admin", "shared-admin")
+                _set_subject(request, "admin", subject.subject_id)
                 _audit_safe(
                     actor_type="admin",
-                    actor_id="shared-admin",
+                    actor_id=subject.subject_id,
                     action="admin_auth",
                     object_type="admin",
                     object_id=path,
@@ -875,30 +945,57 @@ def create_app(config) -> FastAPI:
             limited = _auth_failure_limited(request)
             if limited is not None:
                 return limited
-            if not _access_has_valid_token(request):
-                auth_limiter.note_failure("ip", _client_ip_of(request) or "unknown")
-                _audit_safe(
-                    actor_type="anonymous",
-                    actor_id="anonymous",
-                    action="access_auth",
-                    object_type="session_api",
-                    object_id=path,
-                    result="denied",
-                    request_id=request_id,
-                    client_ip=client_ip,
+            if access_required:
+                subject = _authenticate_access(request, auth_store)
+                if subject is None:
+                    auth_limiter.note_failure("ip", _client_ip_of(request) or "unknown")
+                    _audit_safe(
+                        actor_type="anonymous",
+                        actor_id="anonymous",
+                        action="access_auth",
+                        object_type="session_api",
+                        object_id=path,
+                        result="denied",
+                        request_id=request_id,
+                        client_ip=client_ip,
+                    )
+                    return _auth_error(
+                        401,
+                        "access_unauthorized",
+                        "需要有效的访问 Bearer token（或同名 Cookie）",
+                    )
+                auth_limiter.note_success("ip", _client_ip_of(request) or "unknown")
+                _set_subject(
+                    request,
+                    "admin" if subject.is_admin else "user",
+                    subject.subject_id,
                 )
-                return _auth_error(
-                    401,
-                    "access_unauthorized",
-                    "需要有效的访问 Bearer token（或同名 Cookie）",
-                )
-            auth_limiter.note_success("ip", _client_ip_of(request) or "unknown")
-            if configured_token(ACCESS_TOKEN_ENV):
-                _set_subject(request, "user", "shared-access")
             else:
                 _set_subject(request, "anonymous", "open")
             if method in {"POST", "PUT", "PATCH", "DELETE"} and not _same_origin(request):
                 return _auth_error(403, "origin_rejected", "写入请求 Origin 不在允许列表")
+
+        # M4.3: session ownership is enforced once, for every session-scoped
+        # route (the id is part of the path), right after authentication.  A
+        # guessed id must look like "not found" rather than "forbidden", so a
+        # user can never probe which sessions exist.
+        session_id = getattr(request.state, "rvs_session_id", None)
+        owner = _owner_filter(request)
+        if session_id and owner is not None:
+            try:
+                metadata = store.get(session_id)
+            except Exception:  # noqa: BLE001 - missing/binding both mean "not yours"
+                metadata = None
+            if metadata is None or not store.visible_to(metadata, owner):
+                return JSONResponse(
+                    status_code=404,
+                    content={
+                        "detail": {
+                            "code": "session_not_found",
+                            "message": "会话不存在",
+                        }
+                    },
+                )
         return await call_next(request)
 
     def dual(
@@ -1007,11 +1104,11 @@ def create_app(config) -> FastAPI:
         "/sessions",
         ["GET"],
         tags=["会话"],
-        summary="列出会话（单租户共享访问）",
+        summary="列出会话（管理员看全部；用户只看自己的会话）",
         response_model=SessionListResponse,
     )
-    def list_sessions():
-        return {"sessions": store.list()}
+    def list_sessions(request: Request):
+        return {"sessions": store.list(owner_user=_owner_filter(request))}
 
     @dual(
         "/sessions",
@@ -1025,7 +1122,7 @@ def create_app(config) -> FastAPI:
         workflows = list(config.workflows)
         if workflow and workflows and workflow not in workflows:
             _error(422, "unknown_workflow", f"未知工作流：{workflow}")
-        metadata = store.create(workflow=workflow)
+        metadata = store.create(workflow=workflow, owner_user=_owner_filter(request))
         try:
             metrics.inc("rvs_sessions_total")
         except Exception:  # noqa: BLE001
@@ -1339,7 +1436,7 @@ def create_app(config) -> FastAPI:
             _map_handoff_exception(exc)
         _audit_safe(
             actor_type="admin",
-            actor_id="shared-admin",
+            actor_id=getattr(request.state, "rvs_subject_id", None) or "shared-admin",
             action="admin_write",
             object_type="handoff",
             object_id=session_id,
@@ -1375,7 +1472,7 @@ def create_app(config) -> FastAPI:
             _map_handoff_exception(exc)
         _audit_safe(
             actor_type="admin",
-            actor_id="shared-admin",
+            actor_id=getattr(request.state, "rvs_subject_id", None) or "shared-admin",
             action="admin_write",
             object_type="handoff",
             object_id=session_id,
@@ -1412,7 +1509,7 @@ def create_app(config) -> FastAPI:
             _map_handoff_exception(exc)
         _audit_safe(
             actor_type="admin",
-            actor_id="shared-admin",
+            actor_id=getattr(request.state, "rvs_subject_id", None) or "shared-admin",
             action="admin_write",
             object_type="handoff",
             object_id=session_id,
@@ -1427,6 +1524,144 @@ def create_app(config) -> FastAPI:
             "changed": result["changed"],
             "duplicate": result["duplicate"],
         }
+
+    # ------------------------------------------------ admin: user credentials
+    def _user_view(subject: AuthSubject) -> dict[str, Any]:
+        """Public user projection: never carries the token or its digest."""
+        return {
+            "subject_id": subject.subject_id,
+            "role": subject.role,
+            "source": subject.source,
+            "created_at": subject.created_at,
+            "expires_at": subject.expires_at,
+            "revoked_at": subject.revoked_at,
+            "is_admin": subject.is_admin,
+        }
+
+    def _require_auth_store() -> "AuthStore":
+        if auth_store is None:
+            _error(503, "auth_store_unavailable", "用户凭据文件不可用")
+        return auth_store
+
+    def _admin_actor_id(request: Request) -> str:
+        return getattr(request.state, "rvs_subject_id", None) or "shared-admin"
+
+    @dual(
+        "/admin/users",
+        ["GET"],
+        tags=["人工后台"],
+        summary="用户列表（需管理员 token，不含 token/哈希）",
+    )
+    def admin_list_users():
+        users = _require_auth_store().list()
+        rows = [_user_view(item) for item in users]
+        rows.sort(key=lambda item: str(item["subject_id"]))
+        return {"users": rows}
+
+    @dual(
+        "/admin/users",
+        ["POST"],
+        tags=["人工后台"],
+        summary="新建用户（一次性返回明文 token）",
+    )
+    def admin_create_user(body: AdminUserCreate, request: Request):
+        credentials = _require_auth_store()
+        role = str(body.role or "user").strip().lower()
+        if role not in {"user", "admin"}:
+            _error(422, "invalid_role", "role 只能是 user/admin")
+        try:
+            subject, token = credentials.add(
+                subject_id=(body.subject_id or None),
+                role=role,
+                expires_at=(body.expires_at or None),
+                note=(body.note or ""),
+            )
+        except ValueError as exc:
+            _error(422, "invalid_subject", str(exc))
+        _audit_safe(
+            actor_type="admin",
+            actor_id=_admin_actor_id(request),
+            action="admin_write",
+            object_type="user",
+            object_id=subject.subject_id,
+            result="ok",
+            request_id=_request_id_of(request),
+            client_ip=_client_ip_of(request),
+            extra={"change": "user_create", "role": subject.role},
+        )
+        return {"user": _user_view(subject), "token": token}
+
+    @dual(
+        "/admin/users/{subject_id}/revoke",
+        ["POST"],
+        tags=["人工后台"],
+        summary="吊销用户（立即生效；不会删除历史会话）",
+    )
+    def admin_revoke_user(subject_id: str, request: Request):
+        credentials = _require_auth_store()
+        target = credentials.get(subject_id)
+        if target is None:
+            _error(404, "user_not_found", "用户不存在")
+        if target.is_admin and target.revoked_at is None:
+            remaining = [
+                item
+                for item in credentials.list()
+                if item.is_admin
+                and item.revoked_at is None
+                and item.subject_id != target.subject_id
+                and (item.expires_at is None or item.expires_at > time.time())
+            ]
+            if not remaining:
+                _error(409, "last_admin", "至少保留一名可用的管理员")
+        try:
+            subject = credentials.revoke(subject_id)
+        except (KeyError, ValueError) as exc:
+            _error(404, "user_not_found", str(exc))
+        _audit_safe(
+            actor_type="admin",
+            actor_id=_admin_actor_id(request),
+            action="admin_write",
+            object_type="user",
+            object_id=subject.subject_id,
+            result="ok",
+            request_id=_request_id_of(request),
+            client_ip=_client_ip_of(request),
+            extra={"change": "user_revoke"},
+        )
+        return {"user": _user_view(subject)}
+
+    @dual(
+        "/admin/users/{subject_id}/rotate",
+        ["POST"],
+        tags=["人工后台"],
+        summary="轮换用户 token（旧 token 立即失效，一次性返回新 token）",
+    )
+    def admin_rotate_user(subject_id: str, request: Request):
+        credentials = _require_auth_store()
+        target = credentials.get(subject_id)
+        if target is None:
+            _error(404, "user_not_found", "用户不存在")
+        if target.revoked_at is not None:
+            _error(409, "user_revoked", "用户已吊销，请先新建用户")
+        if target.expires_at is not None and target.expires_at <= time.time():
+            _error(409, "user_expired", "用户已过期，请先新建用户")
+        try:
+            token = credentials.rotate(subject_id)
+        except (KeyError, ValueError) as exc:
+            _error(404, "user_not_found", str(exc))
+        subject = credentials.get(subject_id)
+        _audit_safe(
+            actor_type="admin",
+            actor_id=_admin_actor_id(request),
+            action="admin_write",
+            object_type="user",
+            object_id=subject_id,
+            result="ok",
+            request_id=_request_id_of(request),
+            client_ip=_client_ip_of(request),
+            extra={"change": "user_rotate"},
+        )
+        return {"user": _user_view(subject or target), "token": token}
 
     @dual(
         "/sessions/{session_id}",
