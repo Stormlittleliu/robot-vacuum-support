@@ -33,6 +33,7 @@ try:
         admin_auth_mode,
         allowed_origins_from_env,
         bearer_token,
+        client_ip,
         configured_token,
         constant_time_equals,
         loopback_binding,
@@ -55,6 +56,7 @@ try:
         SessionManager,
     )
     from .audit import AuditLog
+    from .auth_guard import AuthFailureLimiter
     from .http_obs import RequestLogMiddleware, get_request_id
     from .metrics import PROMETHEUS_CONTENT_TYPE, MetricsRegistry
     from .handoff import (
@@ -76,6 +78,7 @@ except ImportError:  # artifact runtime is flat (server/store/worker on sys.path
         admin_auth_mode,
         allowed_origins_from_env,
         bearer_token,
+        client_ip,
         configured_token,
         constant_time_equals,
         loopback_binding,
@@ -98,6 +101,7 @@ except ImportError:  # artifact runtime is flat (server/store/worker on sys.path
         SessionManager,
     )
     from audit import AuditLog  # type: ignore
+    from auth_guard import AuthFailureLimiter  # type: ignore
     from http_obs import RequestLogMiddleware, get_request_id  # type: ignore
     from metrics import PROMETHEUS_CONTENT_TYPE, MetricsRegistry  # type: ignore
     from handoff import (  # type: ignore
@@ -594,6 +598,17 @@ def create_app(config) -> FastAPI:
             audit.emit(**event)
         except Exception:  # noqa: BLE001 - best effort
             pass
+        # Frozen metric C5: keep the audit stream observable even though the
+        # authoritative record is the JSONL file (labels are short enums, never
+        # ids, so cardinality stays bounded).
+        try:
+            metrics.inc(
+                "rvs_audit_events_total",
+                event=str(event.get("action") or "unknown"),
+                outcome=str(event.get("result") or "ok"),
+            )
+        except Exception:  # noqa: BLE001 - telemetry must not block the request
+            pass
 
     @asynccontextmanager
     async def lifespan(_app):
@@ -635,6 +650,14 @@ def create_app(config) -> FastAPI:
     app.state.handoff = handoff
     app.state.metrics = metrics
     app.state.audit = audit
+    # M4.2: application-level ban for repeated credential failures.  Disabled
+    # when no token is configured (local/test mode), tunable through
+    # RVS_AUTH_FAIL_LIMIT/WINDOW/BAN, state owned by this app instance only.
+    if configured_token(ADMIN_TOKEN_ENV) or configured_token(ACCESS_TOKEN_ENV):
+        auth_limiter = AuthFailureLimiter.from_env()
+    else:
+        auth_limiter = AuthFailureLimiter.disabled()
+    app.state.auth_limiter = auth_limiter
 
     _SESSION_PATH = re.compile(r"^/api(?:/v1)?/sessions/([^/]+)")
 
@@ -692,8 +715,51 @@ def create_app(config) -> FastAPI:
         request.state.rvs_subject_id = ident
 
     def _client_ip_of(request: Request) -> str | None:
-        return request.headers.get("x-real-ip") or (
-            request.client.host if request.client else None
+        """Real client address for audit/rate limiting.
+
+        ``X-Real-IP``/``X-Forwarded-For`` are only believed when the deployment
+        declares that it sits behind our own proxy (``RVS_TRUST_PROXY_HEADERS``);
+        otherwise a caller could rotate the header to dodge a per-IP ban.
+        """
+        return client_ip(request)
+
+    def _auth_failure_limited(request: Request) -> JSONResponse | None:
+        """M4.2: consult the ban *before* comparing credentials.
+
+        A correct token presented during a ban must still get ``429`` — that is
+        the whole point of a ban, and it keeps the failure count out of the
+        credential comparison.  Only this rejection is audited and counted
+        (``rvs_rate_limited_total{zone="auth_fail"}``); the plain ``401`` rows
+        stay what they were.
+        """
+        ip_key = _client_ip_of(request) or "unknown"
+        if auth_limiter.check("ip", ip_key):
+            return None
+        retry_after = auth_limiter.retry_after("ip", ip_key)
+        try:
+            metrics.inc("rvs_rate_limited_total", zone="auth_fail")
+        except Exception:  # noqa: BLE001 - telemetry must not affect the response
+            pass
+        _audit_safe(
+            actor_type="anonymous",
+            actor_id="anonymous",
+            action="rate_limited",
+            object_type="auth_guard",
+            object_id=request.url.path,
+            result="denied",
+            request_id=_request_id_of(request),
+            client_ip=_client_ip_of(request),
+            extra={"retry_after": retry_after},
+        )
+        return JSONResponse(
+            status_code=429,
+            content={
+                "detail": {
+                    "code": "too_many_auth_failures",
+                    "message": "认证失败次数过多，请稍后再试",
+                }
+            },
+            headers={"Retry-After": str(retry_after), "WWW-Authenticate": "Bearer"},
         )
 
     allowed_origins = allowed_origins_from_env()
@@ -765,7 +831,11 @@ def create_app(config) -> FastAPI:
                     "admin_local_only",
                     "管理后台仅在本机 loopback 绑定时可用；远程部署请配置 RVS_ADMIN_TOKEN",
                 )
+            limited = _auth_failure_limited(request)
+            if limited is not None:
+                return limited
             if configured_token(ADMIN_TOKEN_ENV) and not _admin_has_valid_token(request):
+                auth_limiter.note_failure("ip", _client_ip_of(request) or "unknown")
                 _audit_safe(
                     actor_type="anonymous",
                     actor_id="anonymous",
@@ -782,6 +852,7 @@ def create_app(config) -> FastAPI:
                     "需要有效的人工后台 Bearer token",
                 )
             if configured_token(ADMIN_TOKEN_ENV):
+                auth_limiter.note_success("ip", _client_ip_of(request) or "unknown")
                 _set_subject(request, "admin", "shared-admin")
                 _audit_safe(
                     actor_type="admin",
@@ -801,7 +872,11 @@ def create_app(config) -> FastAPI:
             return await call_next(request)
 
         if is_api and not is_public_api:
+            limited = _auth_failure_limited(request)
+            if limited is not None:
+                return limited
             if not _access_has_valid_token(request):
+                auth_limiter.note_failure("ip", _client_ip_of(request) or "unknown")
                 _audit_safe(
                     actor_type="anonymous",
                     actor_id="anonymous",
@@ -817,6 +892,7 @@ def create_app(config) -> FastAPI:
                     "access_unauthorized",
                     "需要有效的访问 Bearer token（或同名 Cookie）",
                 )
+            auth_limiter.note_success("ip", _client_ip_of(request) or "unknown")
             if configured_token(ACCESS_TOKEN_ENV):
                 _set_subject(request, "user", "shared-access")
             else:

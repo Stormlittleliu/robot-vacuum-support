@@ -410,3 +410,129 @@ def test_auth_failure_is_audited(client, tmp_path):
         event["action"] == "admin_auth" and event["result"] == "denied"
         for event in events
     )
+
+
+def _audit_events(tmp_path: Path) -> list[dict]:
+    audit_file = tmp_path / "data" / "audit" / "audit.jsonl"
+    if not audit_file.is_file():
+        return []
+    return [
+        json.loads(line)
+        for line in audit_file.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+
+
+def _set_tokens(monkeypatch) -> None:
+    monkeypatch.setenv("RVS_ADMIN_TOKEN", "admin-test-token")
+    monkeypatch.setenv("RVS_ACCESS_TOKEN", "user-test-token")
+    monkeypatch.delenv("RVS_TRUST_PROXY_HEADERS", raising=False)
+
+
+def test_repeated_auth_failures_ban_the_client_until_the_window_expires(
+    tmp_path, monkeypatch
+):
+    """4.2: N failures -> 401s, then 429 for every attempt, even with the real token."""
+    _set_tokens(monkeypatch)
+    monkeypatch.setenv("RVS_AUTH_FAIL_LIMIT", "3")
+    monkeypatch.setenv("RVS_AUTH_FAIL_WINDOW", "300")
+    monkeypatch.setenv("RVS_AUTH_FAIL_BAN", "900")
+    app = create_app(FakeConfig(tmp_path))
+    with TestClient(app) as api:
+        for _ in range(3):
+            assert (
+                api.get("/api/admin/handoff", headers=auth("wrong")).status_code == 401
+            )
+        banned = api.get("/api/admin/handoff", headers=auth("wrong"))
+        assert banned.status_code == 429
+        payload = banned.json()
+        assert payload["detail"]["code"] == "too_many_auth_failures"
+        assert int(banned.headers["retry-after"]) > 0
+        # The ban is consulted *before* the credential comparison.
+        assert (
+            api.get("/api/admin/handoff", headers=auth("admin-test-token")).status_code
+            == 429
+        )
+        # Public probes stay reachable so a health check never looks like an outage.
+        assert api.get("/api/health").status_code == 200
+        metrics_text = app.state.metrics.render()
+        # Three 401s, then two refused attempts (wrong token + the real token).
+        assert 'rvs_rate_limited_total{zone="auth_fail"} 2' in metrics_text
+    events = _audit_events(tmp_path)
+    assert any(
+        event["action"] == "rate_limited" and event["result"] == "denied"
+        for event in events
+    )
+    assert any(
+        event["action"] == "admin_auth" and event["result"] == "denied"
+        for event in events
+    )
+
+
+def test_auth_failure_ban_can_be_disabled_and_is_off_without_tokens(tmp_path, monkeypatch):
+    """4.2: LIMIT=0 disables the ban; a token-less local deployment never bans."""
+    _set_tokens(monkeypatch)
+    monkeypatch.setenv("RVS_AUTH_FAIL_LIMIT", "0")
+    app = create_app(FakeConfig(tmp_path))
+    with TestClient(app) as api:
+        for _ in range(6):
+            assert (
+                api.get("/api/admin/handoff", headers=auth("wrong")).status_code == 401
+            )
+        assert 'rvs_rate_limited_total{zone="auth_fail"}' not in app.state.metrics.render()
+
+    monkeypatch.delenv("RVS_ADMIN_TOKEN", raising=False)
+    monkeypatch.delenv("RVS_ACCESS_TOKEN", raising=False)
+    monkeypatch.setenv("RVS_AUTH_FAIL_LIMIT", "2")
+    local_app = create_app(FakeConfig(tmp_path / "local", host="127.0.0.1"))
+    assert local_app.state.auth_limiter.enabled is False
+
+
+def test_spoofed_forwarding_header_cannot_dodge_the_ban(tmp_path, monkeypatch):
+    """4.2: without RVS_TRUST_PROXY_HEADERS the peer address is the ban key."""
+    _set_tokens(monkeypatch)
+    monkeypatch.setenv("RVS_AUTH_FAIL_LIMIT", "2")
+    app = create_app(FakeConfig(tmp_path))
+    with TestClient(app) as api:
+        for index in range(2):
+            headers = {**auth("wrong"), "X-Real-IP": f"203.0.113.{index}"}
+            assert api.get("/api/admin/handoff", headers=headers).status_code == 401
+        assert (
+            api.get(
+                "/api/admin/handoff",
+                headers={**auth("wrong"), "X-Real-IP": "203.0.113.9"},
+            ).status_code
+            == 429
+        )
+
+
+def test_trusted_proxy_header_keys_the_ban_per_forwarded_ip(tmp_path, monkeypatch):
+    """4.2: behind our proxy the forwarded client address is the ban key."""
+    _set_tokens(monkeypatch)
+    monkeypatch.setenv("RVS_TRUST_PROXY_HEADERS", "1")
+    monkeypatch.setenv("RVS_AUTH_FAIL_LIMIT", "2")
+    app = create_app(FakeConfig(tmp_path))
+    with TestClient(app) as api:
+        for index in range(2):
+            headers = {**auth("wrong"), "X-Real-IP": f"203.0.113.{index}"}
+            assert api.get("/api/admin/handoff", headers=headers).status_code == 401
+        # Two failures from one forwarded IP ban only that IP.
+        for _ in range(2):
+            api.get(
+                "/api/admin/handoff",
+                headers={**auth("wrong"), "X-Real-IP": "198.51.100.7"},
+            )
+        assert (
+            api.get(
+                "/api/admin/handoff",
+                headers={**auth("wrong"), "X-Real-IP": "198.51.100.7"},
+            ).status_code
+            == 429
+        )
+        assert (
+            api.get(
+                "/api/admin/handoff",
+                headers={**auth("wrong"), "X-Real-IP": "203.0.113.4"},
+            ).status_code
+            == 401
+        )
