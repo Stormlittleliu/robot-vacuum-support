@@ -206,6 +206,31 @@ _TASK_REQUEST_RE = re.compile(
     r"做一份|写一份|求职信|邮件|作文|代码|方案)",
     re.IGNORECASE,
 )
+_BARE_OPERATION_RE = re.compile(
+    r"^(?:怎么|如何|怎样)\s*(?:更换|清理|拆卸|安装|处理)(?:一下|呢)?"
+    r"[？?。.!！\s]*$",
+    re.IGNORECASE,
+)
+_DESCRIPTIVE_IMAGE_RE = re.compile(
+    r"(?:描述|说明|介绍|看看|看一下|识别|判断|告诉我).{0,20}"
+    r"(?:图片|照片|图像|这张|图中|里面|内容)"
+    r"|(?:图片|照片|图像).{0,20}(?:描述|内容|是什么|有什么|主要)",
+    re.IGNORECASE,
+)
+_OBSERVATION_NEGATION_RE = re.compile(
+    r"(?:不需要|不用|不要|无需|不必|别).{0,16}"
+    r"(?:故障|诊断|判断|维修|检修|处理|清理|更换|拆|安装|步骤|指导|建议)"
+    r"|(?:只|仅).{0,8}(?:描述|看|识别|判断|观察)"
+    r"|(?:不做|不进行|无需做).{0,8}(?:故障|诊断|判断|维修)",
+    re.IGNORECASE,
+)
+_ACTIVE_GUIDANCE_RE = re.compile(
+    r"(?:怎么|如何|怎样)\s*(?:更换|清理|拆卸|拆下|安装|处理|维修)"
+    r"|(?:请|帮我|帮忙|给我|需要|想要|要)\s*"
+    r"(?:更换|清理|拆卸|拆下|安装|处理|维修)"
+    r"|(?:更换|清理|拆卸|安装|处理|维修)\s*(?:步骤|方法|教程|流程)",
+    re.IGNORECASE,
+)
 _CORRECTION_RE = re.compile(
     r"(?:不对|不是这个|说错|记错|更正|型号.{0,12}(?:错|不对|不知道|不确定))",
     re.IGNORECASE,
@@ -857,6 +882,28 @@ def _is_model_mention(text: str) -> bool:
     return bool(_model_occurrences(text) or _other_model_mentions(text))
 
 
+def _has_explicit_guidance_request(text: str) -> bool:
+    value = _text(text)
+    if not _has_side_brush_signal(value):
+        return False
+    for clause in re.split(r"[；;。.!！?？\n，,]", value):
+        if _OBSERVATION_NEGATION_RE.search(clause):
+            continue
+        if _ACTIVE_GUIDANCE_RE.search(clause):
+            return True
+    return False
+
+
+def _is_observation_only_request(text: str) -> bool:
+    value = _text(text)
+    return bool(
+        value
+        and _DESCRIPTIVE_IMAGE_RE.search(value)
+        and _OBSERVATION_NEGATION_RE.search(value)
+        and not _has_explicit_guidance_request(value)
+    )
+
+
 def _is_elliptical_or_model(text: str) -> bool:
     """Whether a short prompt is a scene follow-up, not a new task/topic."""
     value = _text(text)
@@ -865,7 +912,8 @@ def _is_elliptical_or_model(text: str) -> bool:
     if _TASK_REQUEST_RE.search(value):
         return False
     return bool(
-        _ELLIPTICAL_START_RE.match(value)
+        _BARE_OPERATION_RE.match(value)
+        or _ELLIPTICAL_START_RE.match(value)
         or _SHORT_CONFIRMATION_RE.match(value)
         or _CORRECTION_RE.search(value)
         or _is_model_mention(value)
@@ -902,6 +950,11 @@ def _classify_scene(prompt: str, history: Any, *, has_image: bool) -> str:
     for a closer photo.
     """
     text = _text(prompt)
+    # Explicit "describe only / no fault judgement" image requests are
+    # ordinary vision even when they mention the side brush; a real guidance
+    # request in the same prompt still wins.
+    if _is_observation_only_request(text):
+        return SCENE_GENERIC
     if _has_side_brush_signal(text):
         return SCENE_SIDE_BRUSH
     pending = _pending_side_brush_retake(history)

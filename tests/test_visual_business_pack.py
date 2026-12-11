@@ -277,6 +277,73 @@ def test_scene_router_pending_retake_needs_structured_action_and_side_context(pa
     )["scene"] == "generic"
 
 
+def test_bare_operation_follows_side_brush_only_with_side_brush_segment(pack):
+    side_history = [
+        {"role": "user", "content": "我的石头 T4 边刷怎么更换？"},
+        {
+            "role": "assistant",
+            "content": "请先关机并断开电源，再按步骤拆下边刷。",
+            "action": "show_procedure",
+        },
+    ]
+    for prompt in ("怎么更换？", "如何清理？", "怎样拆卸？", "怎么处理？"):
+        assert pack.classify_scene(
+            prompt=prompt, history=side_history, has_image=False
+        )["scene"] == "side_brush"
+
+    # A switched topic or a prior generic segment must not inherit the T4 scene.
+    assert pack.classify_scene(
+        prompt="怎么更换主刷？", history=side_history, has_image=False
+    )["scene"] == "generic"
+    assert pack.classify_scene(
+        prompt="怎么更换滤网？", history=side_history, has_image=False
+    )["scene"] == "generic"
+    generic_history = [
+        {"role": "user", "content": "怎么连接 WiFi？"},
+        {"role": "assistant", "content": "可以在 APP 里按提示配网。"},
+    ]
+    assert pack.classify_scene(
+        prompt="怎么更换？", history=generic_history, has_image=False
+    )["scene"] == "generic"
+
+
+def test_observation_only_image_request_stays_generic(pack):
+    prompt = (
+        "请描述这张图片的主要内容；它是扫地机器人底部的边刷吗？"
+        "不需要做故障判断。"
+    )
+    lookup = LookupRecorder(stored_procedure())
+    assert pack.classify_scene(
+        prompt=prompt, history=[], has_image=True
+    )["scene"] == "generic"
+    assert (
+        pack.guide_image_turn(
+            prompt=prompt,
+            history=[],
+            observation=OBS_OBSTRUCTED,
+            lookup=lookup,
+        )
+        is None
+    )
+    assert lookup.calls == []
+
+    # An explicit real obstruction/cleaning request still enters the specialist
+    # scene even when it also says diagnosis is not needed.
+    guided_prompt = "边刷缠毛了，怎么清理？不需要做故障判断。"
+    assert pack.classify_scene(
+        prompt=guided_prompt, history=[], has_image=True
+    )["scene"] == "side_brush"
+    guided = pack.guide_image_turn(
+        prompt=guided_prompt,
+        history=t4_history(),
+        observation=OBS_OBSTRUCTED,
+        lookup=LookupRecorder(stored_procedure()),
+    )
+    assert guided is not None
+    assert guided["action"] == "clean_side_brush"
+    assert stored_procedure()["steps"][1]["text"] in guided["answer"]
+
+
 def test_pending_retake_only_inherits_blank_or_real_upload_ack(pack):
     history = [
         {"role": "user", "content": "边刷缠毛了，帮我看看这张照片"},
