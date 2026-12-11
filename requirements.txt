@@ -33,3 +33,5 @@ python-docx==1.2.0
 PyYAML==6.0.2
 jieba==0.42.1
 tqdm==4.70.1
+python-multipart==0.0.32
+psycopg[binary]==3.2.13

@@ -1,0 +1,85 @@
+{
+  "schema_version": 1,
+  "catalog_id": "robot-vacuum-knowledge-v1",
+  "notes": "Official-source index only. The T4 steps are a concise operational index of the cited manual page, not verbatim manual text. The repository stores links and metadata, never raw official media bytes. T4 is the only catalogued procedure; the Mijia 1C model has an official product link and no invented procedure.",
+  "models": [
+    {
+      "model_key": "roborock-t4",
+      "display_name": "石头/Roborock T4",
+      "source_url": "https://files.roborock.com/uploadImages/images/upload/File/%E7%9F%B3%E5%A4%B4%E6%89%AB%E5%9C%B0%E6%9C%BA%E5%99%A8%E4%BA%BAT4.pdf",
+      "source_page": 16,
+      "source_page_label": "printed p14 / PDF page 16",
+      "provenance": {
+        "kind": "public",
+        "publisher": "Roborock",
+        "document": "石头扫地机器人T4说明书",
+        "notes": "Official T4 manual; side-brush removal/installation page."
+      }
+    },
+    {
+      "model_key": "mijia-1c",
+      "display_name": "米家扫拖机器人 1C",
+      "source_url": "https://www.mi.com/tw/mi-robot-vacuum-mop-combo-1c/",
+      "provenance": {
+        "kind": "public",
+        "publisher": "Xiaomi",
+        "document": "Mi Robot Vacuum-Mop Combo 1C official product page",
+        "notes": "Official product link only. No procedure is catalogued for this model."
+      }
+    }
+  ],
+  "media": [
+    {
+      "asset_id": "roborock-t4-manual-pdf",
+      "kind": "document",
+      "mime_type": "application/pdf",
+      "file": "roborock-t4-manual.pdf",
+      "source_url": "https://files.roborock.com/uploadImages/images/upload/File/%E7%9F%B3%E5%A4%B4%E6%89%AB%E5%9C%B0%E6%9C%BA%E5%99%A8%E4%BA%BAT4.pdf",
+      "source_page": 16,
+      "provenance": {
+        "kind": "public",
+        "publisher": "Roborock",
+        "document": "石头扫地机器人T4说明书",
+        "notes": "Official manual PDF; the local file is imported only after the operator confirms usage terms."
+      },
+      "usage_terms": "Official Roborock T4 manual. Do not commit or redistribute the PDF from this repository; place a legitimately obtained local copy under the opt-in media base directory and keep this source link as provenance."
+    }
+  ],
+  "procedures": [
+    {
+      "model_key": "roborock-t4",
+      "procedure_key": "side-brush-replacement",
+      "title": "T4 边刷更换（官方说明书第 14 页 / PDF 第 16 页）",
+      "source_url": "https://files.roborock.com/uploadImages/images/upload/File/%E7%9F%B3%E5%A4%B4%E6%89%AB%E5%9C%B0%E6%9C%BA%E5%99%A8%E4%BA%BAT4.pdf",
+      "source_page": 16,
+      "source_page_label": "printed p14 / PDF page 16",
+      "steps": [
+        {
+          "id": "step-1",
+          "text": "关机并断开电源，将机器人翻转，使底部朝上。",
+          "media_id": ""
+        },
+        {
+          "id": "step-2",
+          "text": "用十字螺丝刀拧下边刷中央的固定螺丝，取下旧边刷。",
+          "media_id": ""
+        },
+        {
+          "id": "step-3",
+          "text": "清理边刷安装位和轴心上的毛发、灰尘与异物。",
+          "media_id": ""
+        },
+        {
+          "id": "step-4",
+          "text": "装上与 T4 匹配的边刷，拧紧固定螺丝，确认边刷安装牢固、转动顺畅。",
+          "media_id": ""
+        },
+        {
+          "id": "step-5",
+          "text": "若边刷仍松动、变形或转动异常，请停止使用并联系官方售后；照片观察不能证明故障已经排除。",
+          "media_id": ""
+        }
+      ]
+    }
+  ]
+}

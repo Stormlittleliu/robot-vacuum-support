@@ -305,9 +305,20 @@ class SessionStore:
 
     # ------------------------------------------------------------ transcript
     def append_message(
-        self, session_id: str, role: str, content: str, **extra: Any
+        self,
+        session_id: str,
+        role: str,
+        content: str,
+        *,
+        allow_empty: bool = False,
+        **extra: Any,
     ) -> dict[str, Any]:
-        if not content:
+        # Image-only turns have no text but still carry safe descriptors.  The
+        # caller must opt in explicitly so the historical "empty content is a
+        # no-op" contract for ordinary text callers is preserved.
+        if not content and not allow_empty:
+            return {}
+        if not content and not (extra.get("attachments") or extra.get("images")):
             return {}
         record = {
             "role": str(role),
@@ -338,7 +349,11 @@ class SessionStore:
                     item = json.loads(line)
                 except ValueError:
                     continue
-                if isinstance(item, dict) and item.get("content"):
+                if isinstance(item, dict) and (
+                    item.get("content")
+                    or item.get("attachments")
+                    or item.get("images")
+                ):
                     rows.append(item)
         except OSError:
             return rows
@@ -353,19 +368,45 @@ class SessionStore:
         user row (``[人工客服]``) instead of passing an unknown role through.
         The original row keeps its real role and author metadata for the UI.
         """
+        return self._project_history(session_id, limit=limit, keep_action=False)
+
+    def scene_history(self, session_id: str, limit: int = 24) -> list[dict[str, Any]]:
+        """Narrow routing projection that keeps an assistant structured action.
+
+        Scene routing needs to know whether the last assistant turn explicitly
+        asked for a retake (``action=request_closer_photo``).  That action is
+        deliberately not part of the model prompt projection in :meth:`history`;
+        changing the global projection would leak UI/state metadata into every
+        worker prompt.  This method is read-only and mirrors ``history`` except
+        for the extra assistant ``action`` key.
+        """
+        return self._project_history(session_id, limit=limit, keep_action=True)
+
+    def _project_history(
+        self, session_id: str, *, limit: int, keep_action: bool
+    ) -> list[dict[str, Any]]:
         rows = self.transcript(session_id)
-        history: list[dict[str, str]] = []
+        history: list[dict[str, Any]] = []
         for item in rows:
             role = str(item.get("role"))
             if item.get("interrupted"):
                 continue
-            content = str(item.get("content"))
+            content = str(item.get("content") or "")
+            if not content:
+                # Image-only rows have descriptors for the UI but no safe model
+                # text; the following assistant answer carries the context.
+                continue
             if role == "human":
                 role = "user"
                 content = "[人工客服] " + content
             elif role not in {"user", "assistant"}:
                 continue
-            history.append({"role": role, "content": content})
+            entry: dict[str, Any] = {"role": role, "content": content}
+            if keep_action and role == "assistant":
+                action = item.get("action")
+                if isinstance(action, str) and action.strip():
+                    entry["action"] = action.strip()
+            history.append(entry)
         return history[-limit:]
 
     # ------------------------------------------------------------ files

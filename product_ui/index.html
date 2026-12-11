@@ -35,8 +35,23 @@
   .msg.assistant strong { font-weight:600; }
   .msg.system { align-self:center; color:var(--muted); background:transparent; border-style:dashed; }
   .composer { border-top:1px solid var(--line); padding:12px; display:flex; gap:10px; background:var(--panel); }
+  .composer-main { flex:1; min-width:0; display:flex; flex-direction:column; gap:8px; }
   .composer textarea { resize:vertical; min-height:58px; }
   .composer .actions { display:flex; flex-direction:column; gap:8px; }
+  .composer-tools { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  .attach-preview { display:flex; align-items:center; gap:8px; border:1px solid var(--line); border-radius:8px; padding:6px; background:#0f141c; }
+  .attach-preview[hidden] { display:none; }
+  .attach-preview img { width:72px; height:52px; object-fit:cover; border-radius:6px; border:1px solid var(--line); }
+  .attach-preview .meta { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .attach-status { font-size:12px; color:var(--muted); }
+  .attach-status.error { color:#ffb4b4; }
+  .msg-media { display:flex; flex-direction:column; gap:8px; margin-top:8px; }
+  .msg-media-item { margin:0; }
+  .msg-media-item img { display:block; max-width:min(360px,100%); max-height:260px; border-radius:8px; border:1px solid var(--line); }
+  .msg-media-item figcaption { color:var(--muted); font-size:12px; margin-top:3px; }
+  .msg-media-links { display:flex; gap:10px; flex-wrap:wrap; margin-top:3px; }
+  .msg-media-links a { color:#b9d4ff; }
+  .media-error { color:#ffd48a; font-size:12px; }
   #send { min-width:84px; white-space:nowrap; }
   .approval { display:none; align-items:center; gap:8px; padding:10px 22px; border-top:1px solid var(--line); background:#2a2113; }
   .approval.show { display:flex; }
@@ -113,7 +128,19 @@
   </div>
   <pre class="handoff-text" id="handoff-text" hidden></pre>
   <div class="composer">
-    <textarea id="prompt" placeholder="输入消息…（Enter 发送，Shift+Enter 换行）"></textarea>
+    <div class="composer-main">
+      <textarea id="prompt" placeholder="输入消息…（可附一张图片；Enter 发送，Shift+Enter 换行）"></textarea>
+      <div class="attach-preview" id="attach-preview" hidden>
+        <img id="attach-thumb" alt="待发送图片预览">
+        <span class="meta" id="attach-name"></span>
+        <button type="button" id="attach-remove" aria-label="移除待发送图片">移除</button>
+      </div>
+      <div class="composer-tools">
+        <input id="image-input" type="file" accept="image/png,image/jpeg,image/webp" aria-label="选择图片附件" hidden>
+        <button type="button" id="attach" aria-label="添加图片" title="添加图片（PNG/JPEG/WebP，不超过 5 MiB）">图片</button>
+        <span class="attach-status" id="attach-status" role="status" aria-live="polite"></span>
+      </div>
+    </div>
     <div class="actions">
       <button class="primary" id="send">发送</button>
       <button class="retry" id="retry" hidden>重试上一条</button>
@@ -122,7 +149,7 @@
 </main>
 <script src="config.js"></script>
 <script>
-const state = { info:null, sessions:[], current:null, pending:null, busy:false, lastPrompt:"", handoff:null, handoffSummary:null, sessionRequest:0, humanSeen:new Set(), humanCursor:0, polling:false };
+const state = { info:null, sessions:[], current:null, pending:null, busy:false, handoff:null, handoffSummary:null, sessionRequest:0, navSeq:0, navigation:null, streamController:null, humanSeen:new Set(), humanCursor:0, polling:false, pendingImage:null, lastTurn:null };
 const API_BASE = String((window.RVS_CONFIG && window.RVS_CONFIG.apiBase) || "/api").replace(/\/+$/, "");
 const ACCESS_TOKEN_KEY = "rvs_access_token";
 function apiUrl(path) { return API_BASE + (String(path).startsWith("/") ? path : "/" + path); }
@@ -149,7 +176,134 @@ async function apiFetch(path, options) {
   }
   return response;
 }
+/* RVSMEDIA_HELPERS_START */
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const ALLOWED_IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"];
+
+// 图片选择只接受 PNG/JPEG/WebP 且不超过 5 MiB；类型缺失时按扩展名兜底。
+function imageFileError(file) {
+  if (!file) return "请选择图片";
+  const type = String(file.type || "").toLowerCase();
+  const name = String(file.name || "").toLowerCase();
+  const byType = ALLOWED_IMAGE_TYPES.includes(type);
+  const byName = /\.(png|jpe?g|webp)$/.test(name);
+  if (!byType && !(type === "" && byName)) return "只支持 PNG、JPEG 或 WebP 图片";
+  if (Number(file.size) > MAX_IMAGE_BYTES) return "图片不能超过 5 MiB";
+  return "";
+}
+
+function isAllowedImageMime(mime) {
+  const value = String(mime == null ? "" : mime).trim().toLowerCase();
+  return value === "" || ALLOWED_IMAGE_TYPES.includes(value);
+}
+
+// 媒体 href 必须是 API 相对路径；只接受 /sessions/ 与 /knowledge/media/。
+// 查询串、片段、编码斜杠/反斜杠、点段一律拒绝，去掉 /api 前缀后交给 apiFetch。
+function mediaPath(href) {
+  const raw = String(href == null ? "" : href).trim();
+  if (!raw || raw.includes("\\") || /[\u0000-\u001f\u007f]/.test(raw)) return "";
+  if (/[?#]/.test(raw) || /%2f|%5c/i.test(raw)) return "";
+  let path = raw;
+  if (path.startsWith("/api/")) path = path.slice(4);
+  if (!(path.startsWith("/sessions/") || path.startsWith("/knowledge/media/"))) return "";
+  if (path.includes("//")) return "";
+  if (path.split("/").some((segment) => segment === ".." || segment === ".")) return "";
+  let decoded;
+  try { decoded = decodeURIComponent(path); } catch (_) { return ""; }
+  if (decoded.includes("\\") || decoded.includes("//") || /[\u0000-\u001f\u007f]/.test(decoded)) return "";
+  if (decoded.split("/").some((segment) => segment === ".." || segment === ".")) return "";
+  return path;
+}
+
+// 来源链接只允许绝对 http(s)；javascript:/data:/相对地址一律不生成链接。
+function safeHttpUrl(value) {
+  const raw = String(value == null ? "" : value).trim();
+  if (!raw) return "";
+  let parsed;
+  try { parsed = new URL(raw); } catch (_) { return ""; }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
+  return parsed.href;
+}
+
+function normalizeMediaDescriptor(value) {
+  if (!value || typeof value !== "object") return null;
+  const id = typeof value.id === "string" ? value.id.trim() : "";
+  if (!id) return null;
+  const descriptor = {
+    id,
+    href: typeof value.href === "string" ? value.href : "",
+    mime_type: typeof value.mime_type === "string" ? value.mime_type : "",
+    alt: typeof value.alt === "string" ? value.alt : ""
+  };
+  if (typeof value.source_url === "string") {
+    const sourceUrl = safeHttpUrl(value.source_url);
+    if (sourceUrl) descriptor.source_url = sourceUrl;
+  }
+  if (typeof value.source_page === "string") {
+    const sourcePage = safeHttpUrl(value.source_page);
+    if (sourcePage) descriptor.source_page = sourcePage;
+  }
+  return descriptor;
+}
+
+// multipart 上传：字段名固定为 file，响应是媒体描述；不接受 URL 里的凭据。
+async function uploadImage(sessionId, file) {
+  const body = new FormData();
+  body.append("file", file, file.name || "image");
+  const response = await apiFetch(`/sessions/${encodeURIComponent(sessionId)}/images`, { method:"POST", body });
+  let payload = null;
+  try { payload = await response.json(); } catch (_) {}
+  if (!response.ok) {
+    const detail = payload && payload.detail;
+    const message = typeof detail === "string" ? detail : (detail && detail.message) || "图片上传失败";
+    throw new Error(message);
+  }
+  const candidate = payload && payload.id ? payload : (payload && (payload.image || payload.media));
+  const descriptor = normalizeMediaDescriptor(candidate);
+  if (!descriptor) throw new Error("图片上传响应缺少媒体描述");
+  return descriptor;
+}
+/* RVSMEDIA_HELPERS_END */
 const $ = (id) => document.getElementById(id);
+
+function sessionIsLive(sessionId, nav) {
+  return state.current === sessionId && state.navSeq === nav;
+}
+
+function navigationPending() {
+  return Boolean(state.navigation && state.navigation.nav === state.navSeq);
+}
+
+function navigationIsCurrent(nav, sessionId) {
+  return Boolean(
+    state.navigation &&
+    state.navigation.nav === nav &&
+    state.navigation.sessionId === sessionId &&
+    state.navSeq === nav
+  );
+}
+
+function setComposerNavigation(active) {
+  const send = $("send");
+  const retry = $("retry");
+  if (send) send.disabled = Boolean(active);
+  if (retry) retry.disabled = Boolean(active);
+}
+
+function abortActiveStream() {
+  const controller = state.streamController;
+  state.streamController = null;
+  if (!controller) return;
+  try { controller.abort(); } catch (_) {}
+}
+
+// 清空草稿只针对提交时捕获的那一份：用户随后输入的文字或选择的图片必须保留。
+function clearSubmittedDraft(submitted) {
+  if (!submitted) return;
+  const prompt = $("prompt");
+  if (prompt && prompt.value === submitted.rawPrompt) prompt.value = "";
+  if (submitted.pending && state.pendingImage === submitted.pending) clearPendingImage();
+}
 
 function text(node, value) { node.textContent = value == null ? "" : String(value); }
 
@@ -205,6 +359,7 @@ function renderMarkdown(value) {
 }
 
 function renderAssistant(node, content) {
+  releaseMedia(node.querySelector(".msg-media"));
   const raw = content == null ? "" : String(content);
   node.dataset.raw = raw;
   node.innerHTML = renderMarkdown(raw);
@@ -212,6 +367,181 @@ function renderAssistant(node, content) {
 
 function appendAssistant(node, delta) {
   renderAssistant(node, (node.dataset.raw || "") + (delta == null ? "" : String(delta)));
+}
+
+const objectUrls = new Set();
+
+function releaseObjectUrl(url) {
+  if (!url) return;
+  try { URL.revokeObjectURL(url); } catch (_) {}
+  objectUrls.delete(url);
+}
+
+function releaseAllObjectUrls() {
+  for (const url of Array.from(objectUrls)) releaseObjectUrl(url);
+}
+
+function releaseMedia(root) {
+  if (!root) return;
+  const nodes = [root];
+  if (root.querySelectorAll) {
+    for (const node of root.querySelectorAll(".msg-media-item")) nodes.push(node);
+  }
+  for (const node of nodes) {
+    for (const url of node.__objectUrls || []) releaseObjectUrl(url);
+    node.__objectUrls = [];
+  }
+}
+
+function trackMediaUrl(container, url) {
+  if (!container || !url) return url;
+  if (!container.__objectUrls) container.__objectUrls = [];
+  container.__objectUrls.push(url);
+  objectUrls.add(url);
+  return url;
+}
+
+function formatBytes(value) {
+  const size = Number(value);
+  if (!Number.isFinite(size) || size < 0) return "";
+  if (size < 1024) return size + " B";
+  if (size < 1024 * 1024) return (size / 1024).toFixed(1) + " KiB";
+  return (size / (1024 * 1024)).toFixed(1) + " MiB";
+}
+
+function setAttachStatus(message, isError) {
+  const node = $("attach-status");
+  if (!node) return;
+  text(node, message || "");
+  node.classList.toggle("error", Boolean(isError));
+}
+
+function clearPendingImage() {
+  const pending = state.pendingImage;
+  state.pendingImage = null;
+  if (pending && pending.url) releaseObjectUrl(pending.url);
+  const preview = $("attach-preview");
+  if (preview) preview.hidden = true;
+  const thumb = $("attach-thumb");
+  if (thumb) {
+    thumb.removeAttribute("src");
+    thumb.alt = "待发送图片预览";
+  }
+  const name = $("attach-name");
+  if (name) text(name, "");
+  const input = $("image-input");
+  if (input) input.value = "";
+}
+
+function setPendingImage(file) {
+  clearPendingImage();
+  const url = URL.createObjectURL(file);
+  // 待发送预览独立于消息媒体 URL；切换会话清空消息时不能误撤销新草稿。
+  state.pendingImage = { file, url };
+  const thumb = $("attach-thumb");
+  if (thumb) {
+    thumb.src = url;
+    thumb.alt = "待发送图片预览";
+  }
+  const name = $("attach-name");
+  if (name) text(name, `${file.name || "图片"} · ${formatBytes(file.size)}`);
+  const preview = $("attach-preview");
+  if (preview) preview.hidden = false;
+  setAttachStatus("");
+}
+
+function provenanceLinks(descriptor) {
+  const links = [];
+  const sourceUrl = safeHttpUrl(descriptor.source_url);
+  if (sourceUrl) links.push({ label:"来源", url:sourceUrl });
+  const sourcePage = safeHttpUrl(descriptor.source_page);
+  if (sourcePage && sourcePage !== sourceUrl) links.push({ label:"来源页面", url:sourcePage });
+  if (!links.length) return null;
+  const box = document.createElement("div");
+  box.className = "msg-media-links";
+  for (const item of links) {
+    const link = document.createElement("a");
+    link.href = item.url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    text(link, item.label);
+    box.appendChild(link);
+  }
+  return box;
+}
+
+async function hydrateMediaItem(figure, img, placeholder, descriptor) {
+  const path = mediaPath(descriptor.href);
+  if (!path || !isAllowedImageMime(descriptor.mime_type)) {
+    text(placeholder, "图片地址不可用");
+    img.remove();
+    return;
+  }
+  try {
+    const response = await apiFetch(path);
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    if (!figure.isConnected) {
+      URL.revokeObjectURL(url);
+      return;
+    }
+    trackMediaUrl(figure, url);
+    img.src = url;
+    placeholder.remove();
+  } catch (_) {
+    text(placeholder, "图片加载失败");
+    img.remove();
+  }
+}
+
+function createMediaItem(raw, fallbackAlt) {
+  const figure = document.createElement("figure");
+  figure.className = "msg-media-item";
+  const descriptor = normalizeMediaDescriptor(raw);
+  if (!descriptor) {
+    const error = document.createElement("div");
+    error.className = "media-error";
+    text(error, "图片信息不可用");
+    figure.appendChild(error);
+    return figure;
+  }
+  const img = document.createElement("img");
+  img.alt = descriptor.alt || fallbackAlt;
+  img.loading = "lazy";
+  const placeholder = document.createElement("div");
+  placeholder.className = "media-error";
+  text(placeholder, "图片加载中…");
+  const caption = document.createElement("figcaption");
+  text(caption, descriptor.alt || fallbackAlt);
+  const links = provenanceLinks(descriptor);
+  if (links) caption.appendChild(links);
+  figure.append(placeholder, img, caption);
+  hydrateMediaItem(figure, img, placeholder, descriptor);
+  return figure;
+}
+
+function renderUserAttachments(node, attachments) {
+  const list = Array.isArray(attachments) ? attachments : [];
+  if (!list.length) return;
+  const container = document.createElement("div");
+  container.className = "msg-media";
+  for (const attachment of list) container.appendChild(createMediaItem(attachment, "用户上传的图片"));
+  node.appendChild(container);
+}
+
+function renderAssistantImages(node, images) {
+  const existing = node.querySelector(".msg-media");
+  if (existing) {
+    releaseMedia(existing);
+    existing.remove();
+  }
+  const list = Array.isArray(images) ? images : [];
+  if (!list.length) return;
+  const container = document.createElement("div");
+  container.className = "msg-media";
+  for (const image of list) container.appendChild(createMediaItem(image, "回答中的图片"));
+  node.appendChild(container);
 }
 
 function outcomeLabel(value) {
@@ -441,18 +771,20 @@ async function api(path, options = {}) {
   return payload;
 }
 
-function addMessage(role, content, extra, author) {
+function addMessage(role, content, extra, author, media) {
   const node = document.createElement("div");
   const kind = ["user", "assistant", "human", "system"].includes(role) ? role : "system";
   node.className = "msg " + kind;
   if (role === "assistant") {
     renderAssistant(node, content);
+    if (media && media.images) renderAssistantImages(node, media.images);
   } else if (role === "human") {
     const who = document.createElement("span"); who.className = "who"; text(who, author || "人工客服");
     const body = document.createElement("div"); text(body, content);
     node.append(who, body);
   } else {
     text(node, content);
+    if (role === "user" && media && media.attachments) renderUserAttachments(node, media.attachments);
   }
   if (extra) node.dataset.extra = extra;
   $("log").appendChild(node);
@@ -460,7 +792,10 @@ function addMessage(role, content, extra, author) {
   return node;
 }
 
-function clearLog() { $("log").replaceChildren(); }
+function clearLog() {
+  releaseAllObjectUrls();
+  $("log").replaceChildren();
+}
 
 async function loadInfo() {
   state.info = await api("/instance");
@@ -516,41 +851,72 @@ async function loadSessions() {
   }
 }
 
-async function openSession(sessionId) {
-  state.current = sessionId;
+async function openSession(sessionId, options) {
+  const preserveComposer = Boolean(options && options.preserveComposer);
+  const nav = ++state.navSeq;
+  const draftAtStart = state.pendingImage;
+  state.navigation = { nav, sessionId };
+  setComposerNavigation(true);
+  abortActiveStream();
+  state.lastTurn = null;
+  $("retry").hidden = true;
   const requestId = ++state.sessionRequest;
-  state.pending = null;
-  state.handoff = null;
-  state.humanSeen = new Set();
-  state.humanCursor = 0;
-  $("approval").classList.remove("show");
-  clearHandoff();
-  const session = await api(`/sessions/${encodeURIComponent(sessionId)}`);
-  if (state.current !== sessionId || requestId !== state.sessionRequest) return;
-  $("workflow").value = session.workflow || $("workflow").value;
-  clearLog();
-  const transcript = session.transcript || [];
-  for (const message of transcript) {
-    if (message.role === "human") {
-      if (message.message_id) state.humanSeen.add(message.message_id);
-      addMessage("human", message.content, null, (message.author && message.author.display_name) || "人工客服");
-    } else {
-      addMessage(message.role, message.content);
+  try {
+    const session = await api(`/sessions/${encodeURIComponent(sessionId)}`);
+    if (!navigationIsCurrent(nav, sessionId) || requestId !== state.sessionRequest) return;
+    // 只有详情成功且仍属于当前导航时才切换会话；失败时保留原会话、旧记录和草稿。
+    state.current = sessionId;
+    state.pending = null;
+    state.handoff = null;
+    state.humanSeen = new Set();
+    state.humanCursor = 0;
+    $("approval").classList.remove("show");
+    clearHandoff();
+    if (!preserveComposer && (!state.pendingImage || state.pendingImage === draftAtStart)) {
+      clearPendingImage();
+      setAttachStatus("");
+    }
+    $("workflow").value = session.workflow || $("workflow").value;
+    clearLog();
+    const transcript = session.transcript || [];
+    for (const message of transcript) {
+      if (message.role === "human") {
+        if (message.message_id) state.humanSeen.add(message.message_id);
+        addMessage("human", message.content, null, (message.author && message.author.display_name) || "人工客服");
+      } else {
+        addMessage(message.role, message.content, null, undefined, {
+          attachments: message.attachments,
+          images: message.images
+        });
+      }
+    }
+    state.humanCursor = transcript.length;
+    if (!transcript.length) addMessage("system", "新会话已就绪。");
+    if (session.thread_id) state.pending = { thread_id: session.thread_id, stale: session.status === "ended" };
+    renderSupport(session.support, null);
+    renderHandoff((session.handoff && session.handoff.ticket) || null);
+    if (handoffOpen()) pollHuman();
+    await loadSessions();
+  } catch (error) {
+    if (!navigationIsCurrent(nav, sessionId) || requestId !== state.sessionRequest) return;
+    throw error;
+  } finally {
+    if (state.navigation && state.navigation.nav === nav) {
+      state.navigation = null;
+      setComposerNavigation(false);
     }
   }
-  state.humanCursor = transcript.length;
-  if (!transcript.length) addMessage("system", "新会话已就绪。");
-  if (session.thread_id) state.pending = { thread_id: session.thread_id, stale: session.status === "ended" };
-  renderSupport(session.support, null);
-  renderHandoff((session.handoff && session.handoff.ticket) || null);
-  if (handoffOpen()) pollHuman();
-  await loadSessions();
 }
 
-async function createSession() {
+async function createSession(options) {
+  const startNav = state.navSeq;
   const session = await api("/sessions", { method:"POST", body: JSON.stringify({ workflow: $("workflow").value || null }) });
+  // 自动建会话期间用户已发起新的导航：不要用迟到的会话覆盖它。
+  if (state.navSeq !== startNav) return null;
   await loadSessions();
-  await openSession(session.session_id);
+  if (state.navSeq !== startNav) return null;
+  await openSession(session.session_id, options);
+  return state.current === session.session_id ? session.session_id : null;
 }
 
 function consumeSse(response, onEvent) {
@@ -574,79 +940,207 @@ function consumeSse(response, onEvent) {
   })();
 }
 
-async function sendMessage(prompt, action, payload) {
-  if (!state.current) await createSession();
-  if (state.busy) return;
-  const sessionId = state.current;
+/* RVSSEND_START */
+function isAbortError(error) {
+  return Boolean(error && (error.name === "AbortError" || error.code === 20));
+}
+
+async function sendMessage(prompt, action, payload, options) {
+  const opts = options || {};
+  // 同步提交锁：在任何 await 或草稿变更之前占用，避免重复提交/导航中提交。
+  if (state.busy || navigationPending()) return;
   state.busy = true;
-  state.pending = null;
-  clearHandoff();
-  $("approval").classList.remove("show");
-  $("retry").hidden = true;
-  if (action === "run") {
-    state.lastPrompt = prompt;
-    addMessage("user", prompt);
-  }
-  const assistant = addMessage("assistant", "");
-  const response = await apiFetch(`/sessions/${encodeURIComponent(sessionId)}/${action === "resume" ? "resume" : "messages"}`, {
-    method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(payload)
-  });
-  if (!response.ok) {
-    let detail = null; try { detail = await response.json(); } catch (_) {}
-    const message = (detail && detail.detail && detail.detail.message) || "请求失败";
-    text(assistant, "错误：" + message + (action === "run" ? "（可点“重试上一条”）" : ""));
-    if (action === "run") $("retry").hidden = false;
-    state.busy = false;
-    return;
-  }
-  let failed = false;
-  let handedToHuman = false;
-  await consumeSse(response, (event) => {
-    if (event.type === "answer_delta") {
-      appendAssistant(assistant, event.delta || "");
-      $("log").scrollTop = $("log").scrollHeight;
-    } else if (event.type === "handoff") {
-      handedToHuman = true;
-      if (assistant.parentNode) assistant.remove();
-      renderHandoff(event.ticket);
-      if (state.current === sessionId) {
-        addMessage("system", "消息已进入人工队列；本机客服接手前机器人不会回答。人工回复会标明“人工客服”。");
+  let controller = null;
+  try {
+    let sessionId = state.current;
+    if (!sessionId) {
+      sessionId = await createSession({ preserveComposer: true });
+      if (!sessionId || state.current !== sessionId) return;
+    }
+    const nav = state.navSeq;
+    const live = () => sessionIsLive(sessionId, nav);
+
+    state.pending = null;
+    clearHandoff();
+    $("approval").classList.remove("show");
+    $("retry").hidden = true;
+
+    let turn = null;
+    let attachments = [];
+    let attachmentIds = [];
+    if (action === "run") {
+      if (opts.retryTurn) {
+        turn = opts.retryTurn;
+        if (turn.sessionId !== sessionId || turn.nav !== nav) return;
+        attachments = turn.uploaded.slice();
+        attachmentIds = attachments.map((item) => item.id).filter(Boolean);
+        // 重试只使用本轮捕获的原始文件；绝不消费当前草稿里新选的图片。
+        if (!attachments.length && turn.pending && turn.pending.file) {
+          setAttachStatus("图片上传中…");
+          try {
+            const descriptor = await uploadImage(sessionId, turn.pending.file);
+            if (!live()) return;
+            turn.uploaded = [descriptor];
+            attachments = turn.uploaded.slice();
+            attachmentIds = attachments.map((item) => item.id).filter(Boolean);
+          } catch (error) {
+            if (!live() || isAbortError(error)) return;
+            setAttachStatus("图片上传失败，可重试", true);
+            const failedNode = addMessage("assistant", "");
+            text(failedNode, "错误：" + error.message + "（可重试）");
+            $("retry").hidden = false;
+            return;
+          }
+        }
+      } else {
+        const submitted = opts.submitted || { rawPrompt: prompt, prompt, pending: null };
+        clearSubmittedDraft(submitted);
+        turn = { sessionId, nav, prompt, pending: submitted.pending || null, uploaded: [] };
+        state.lastTurn = turn;
+        if (turn.pending && turn.pending.file) {
+          setAttachStatus("图片上传中…");
+          try {
+            const descriptor = await uploadImage(sessionId, turn.pending.file);
+            if (!live()) return;
+            turn.uploaded = [descriptor];
+            attachments = turn.uploaded.slice();
+            attachmentIds = attachments.map((item) => item.id).filter(Boolean);
+          } catch (error) {
+            if (!live() || isAbortError(error)) return;
+            setAttachStatus("图片上传失败，可重试", true);
+            const failedNode = addMessage("assistant", "");
+            text(failedNode, "错误：" + error.message + "（可重试）");
+            $("retry").hidden = false;
+            return;
+          }
+        }
       }
-    } else if (event.type === "answer") {
-      renderAssistant(assistant, event.answer || assistant.dataset.raw || "");
-      if (state.current === sessionId) renderSupport(event.support, event.retrieval);
-    } else if (event.type === "interrupt") {
-      renderAssistant(assistant, event.answer || assistant.dataset.raw || "");
-      if (state.current === sessionId) renderSupport(event.support, event.retrieval);
-      state.pending = { thread_id: event.thread_id, interrupt: event.interrupt };
-      const question = event.interrupt && (event.interrupt.question || event.interrupt.message);
-      text($("approval-text"), question ? String(question) : "该操作需要审批");
-      $("approval").classList.add("show");
-    } else if (event.type === "error") {
+      if (!live()) return;
+      addMessage("user", prompt, null, undefined, attachments.length ? { attachments } : null);
+      setAttachStatus("发送中…");
+    }
+
+    const requestPayload = Object.assign({}, payload || {});
+    if (action === "run" && attachmentIds.length) requestPayload.attachment_ids = attachmentIds.slice();
+
+    const assistant = addMessage("assistant", "");
+    controller = typeof AbortController === "function" ? new AbortController() : null;
+    state.streamController = controller;
+    const requestOptions = {
+      method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body: JSON.stringify(requestPayload)
+    };
+    if (controller) requestOptions.signal = controller.signal;
+
+    let response;
+    try {
+      response = await apiFetch(`/sessions/${encodeURIComponent(sessionId)}/${action === "resume" ? "resume" : "messages"}`, requestOptions);
+    } catch (error) {
+      if (!live() || isAbortError(error)) return;
+      text(assistant, "错误：" + error.message + (action === "run" ? "（可点“重试上一条”）" : ""));
+      if (action === "run") { $("retry").hidden = false; setAttachStatus("发送失败，可重试", true); }
+      return;
+    }
+    if (!response.ok) {
+      let detail = null; try { detail = await response.json(); } catch (_) {}
+      if (!live()) return;
+      const message = (detail && detail.detail && detail.detail.message) || "请求失败";
+      text(assistant, "错误：" + message + (action === "run" ? "（可点“重试上一条”）" : ""));
+      if (action === "run") { $("retry").hidden = false; setAttachStatus("发送失败，可重试", true); }
+      return;
+    }
+    let failed = false;
+    let handedToHuman = false;
+    try {
+      await consumeSse(response, (event) => {
+        if (!live()) return;
+        if (event.type === "answer_delta") {
+          appendAssistant(assistant, event.delta || "");
+          $("log").scrollTop = $("log").scrollHeight;
+        } else if (event.type === "handoff") {
+          handedToHuman = true;
+          releaseMedia(assistant.querySelector(".msg-media"));
+          if (assistant.parentNode) assistant.remove();
+          renderHandoff(event.ticket);
+          addMessage("system", "消息已进入人工队列；本机客服接手前机器人不会回答。人工回复会标明“人工客服”。");
+        } else if (event.type === "answer") {
+          renderAssistant(assistant, event.answer || assistant.dataset.raw || "");
+          renderAssistantImages(assistant, event.images || []);
+          renderSupport(event.support, event.retrieval);
+        } else if (event.type === "interrupt") {
+          renderAssistant(assistant, event.answer || assistant.dataset.raw || "");
+          renderAssistantImages(assistant, event.images || []);
+          renderSupport(event.support, event.retrieval);
+          state.pending = { thread_id: event.thread_id, interrupt: event.interrupt };
+          const question = event.interrupt && (event.interrupt.question || event.interrupt.message);
+          text($("approval-text"), question ? String(question) : "该操作需要审批");
+          $("approval").classList.add("show");
+        } else if (event.type === "error") {
+          failed = true;
+          delete assistant.dataset.raw;
+          releaseMedia(assistant.querySelector(".msg-media"));
+          text(assistant, "错误：" + (event.error || "执行失败") + "（可重试）");
+          renderSupport(event.support, event.retrieval);
+        } else if (event.type === "workspace") {
+          assistant.dataset.workspace = event.path || "";
+        }
+      });
+    } catch (error) {
+      if (!live() || isAbortError(error)) return;
       failed = true;
       delete assistant.dataset.raw;
-      text(assistant, "错误：" + (event.error || "执行失败") + "（可重试）");
-      if (state.current === sessionId) renderSupport(event.support, event.retrieval);
-    } else if (event.type === "workspace") {
-      assistant.dataset.workspace = event.path || "";
+      releaseMedia(assistant.querySelector(".msg-media"));
+      text(assistant, "错误：" + (error.message || "连接中断") + "（可重试）");
     }
-  });
-  if (failed && action === "run") $("retry").hidden = false;
-  state.busy = false;
-  if (handedToHuman) {
-    pollHuman();
+    if (!live()) return;
+    if (failed && action === "run") $("retry").hidden = false;
+    setAttachStatus(failed ? "回答失败，可重试" : "", failed);
+    if (handedToHuman) {
+      pollHuman();
+      await loadSessions();
+      return;
+    }
     await loadSessions();
-    return;
+  } finally {
+    if (state.streamController === controller) state.streamController = null;
+    state.busy = false;
   }
-  await loadSessions();
 }
+/* RVSSEND_END */
 
 $("new-session").onclick = () => createSession().catch((error) => alert(error.message));
 $("send").onclick = () => {
-  const prompt = $("prompt").value.trim();
-  if (!prompt) return;
-  $("prompt").value = "";
-  sendMessage(prompt, "run", { prompt }).catch((error) => addMessage("system", error.message));
+  if (state.busy || navigationPending()) return;
+  const rawPrompt = $("prompt").value;
+  const prompt = rawPrompt.trim();
+  const pending = state.pendingImage;
+  if (!prompt && !pending) return;
+  // 快照提交的文本与图片对象；清稿在 sendMessage 取得同步锁后按同一身份执行。
+  const submitted = { rawPrompt, prompt, pending };
+  sendMessage(prompt, "run", { prompt }, { submitted }).catch((error) => addMessage("system", error.message));
+};
+$("attach").onclick = () => $("image-input").click();
+$("image-input").addEventListener("change", () => {
+  const input = $("image-input");
+  const file = input.files && input.files[0];
+  if (!file) return;
+  const problem = imageFileError(file);
+  if (problem) {
+    setAttachStatus(problem, true);
+    input.value = "";
+    return;
+  }
+  try {
+    setPendingImage(file);
+  } catch (_) {
+    setAttachStatus("无法预览该图片", true);
+    input.value = "";
+  }
+});
+$("attach-remove").onclick = () => {
+  clearPendingImage();
+  setAttachStatus("");
 };
 $("prompt").addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); $("send").click(); }
@@ -664,10 +1158,12 @@ $("reject").onclick = () => {
   sendMessage("", "resume", { thread_id: pending.thread_id, decision: false }).catch((error) => alert(error.message));
 };
 $("retry").onclick = () => {
-  const prompt = state.lastPrompt;
-  if (!prompt) return;
+  if (state.busy || navigationPending()) return;
+  const turn = state.lastTurn;
+  if (!turn || !sessionIsLive(turn.sessionId, turn.nav)) return;
+  if (!turn.prompt && !turn.uploaded.length && !turn.pending) return;
   $("retry").hidden = true;
-  sendMessage(prompt, "run", { prompt }).catch((error) => addMessage("system", error.message));
+  sendMessage(turn.prompt, "run", { prompt: turn.prompt }, { retryTurn: turn }).catch((error) => addMessage("system", error.message));
 };
 $("handoff-request").onclick = () => requestHuman().catch((error) => addMessage("system", error.message));
 $("handoff").onclick = () => requestHandoff();

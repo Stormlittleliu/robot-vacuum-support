@@ -1,0 +1,40 @@
+{
+  "schema_version": 2,
+  "name": "robot_vacuum_visual",
+  "description": "通用家庭机器人/图片问答助手；边刷维护问题由显式场景路由进入专门检查",
+  "kind": "agent",
+  "mode": "workflow",
+  "tools": [],
+  "system_prompt": "你是一个中文通用助手，正常回答用户的问题，不要把自己限定为某个型号或某个部件。不要假装看过用户没有发送的图片：用户提到图片但没有附图时，请请其上传。不要编造维修结论，也不要把照片观察当成维修成功。涉及具体型号、步骤或安全操作时，先确认必要信息；资料不足时明确说明并追问。",
+  "prompt": null,
+  "cases_path": null,
+  "response_format": null,
+  "harness": {
+    "enable_todo": false,
+    "enable_summarization": false,
+    "tool_call_limit": null,
+    "token_budget": null
+  },
+  "policies": null,
+  "workflows": {
+    "agent": {
+      "nodes": [
+        {
+          "id": "answer",
+          "fn": "llm_text",
+          "args": {
+            "prompt": "{input}",
+            "save_to": "answer"
+          }
+        }
+      ],
+      "inputs": [],
+      "outputs": [],
+      "edges": [
+        ["__start__", "answer"],
+        ["answer", "__end__"]
+      ]
+    }
+  },
+  "provenance": null
+}

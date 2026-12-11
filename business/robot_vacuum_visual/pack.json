@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "pack_id": "robot_vacuum_visual",
+  "display_name": "扫地机器人视觉助手",
+  "version": "0.1.0",
+  "scenario": {
+    "name": "robot_vacuum_visual",
+    "spec": "spec/v1.json",
+    "default_workflow": "agent"
+  },
+  "entrypoint": "plugin:RobotVacuumVisualPack",
+  "tools": [],
+  "assets": {},
+  "prompts": {},
+  "eval": {},
+  "ui": {
+    "title": "扫地机器人视觉助手",
+    "welcome": "可以问我扫地机器人的使用、维护或图片问题；边刷相关问题我会进入专门检查。",
+    "empty_state": "还没有会话，发送一条消息或图片开始。",
+    "badge": "通用助手 · 官方说明书来源（public）",
+    "examples": [
+      "我的扫地机器人怎么连接 WiFi？",
+      "石头 T4 的边刷缠住毛发，怎么清理？",
+      "帮我看看这张照片里是什么"
+    ]
+  },
+  "data_provenance": {
+    "kind": "public",
+    "sources": [
+      {
+        "name": "Roborock T4 官方说明书（PDF 第16页，印刷页14）",
+        "url": "https://files.roborock.com/uploadImages/images/upload/File/%E7%9F%B3%E5%A4%B4%E6%89%AB%E5%9C%B0%E6%9C%BA%E5%99%A8%E4%BA%BAT4.pdf",
+        "license": "official-document",
+        "reviewed_by": null
+      }
+    ],
+    "notes": "只收录官方说明书中的 T4 边刷更换索引；测试观察与图片为独立合成数据，不是用户照片，也不代表维修成功。"
+  },
+  "capabilities": {
+    "tools": false,
+    "rag": false
+  }
+}

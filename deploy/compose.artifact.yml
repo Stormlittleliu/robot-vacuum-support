@@ -1,0 +1,88 @@
+# Independent prebuilt-artifact deployment path.
+#
+# This file does not build the product from checkout source and never reads
+# the old ``./assets`` bindings.  It builds only the dependency + stdlib
+# launcher platform image, then mounts exactly one complete, self-contained v2
+# artifact read-only and the instance.json that names that artifact.
+#
+# Required variables (no defaults; the deployment fails closed when missing):
+#   RVS_ARTIFACT_HOST_DIR       absolute host directory of one built artifact
+#                               (contains manifest.json, serve.py, runtime/)
+#   RVS_INSTANCE_CONFIG_FILE    absolute host path to the matching
+#                               instance.json (artifact_root=/artifact,
+#                               artifact_id=manifest.artifact_id, writable
+#                               storage_root under /data, and
+#                               environment_file=/config/provider.env)
+#   RVS_PROVIDER_ENV_FILE       absolute host file mounted read-only at
+#                               /config/provider.env; it may be an empty file
+#                               for model-free liveness.  Recognized keys:
+#                               DEEPSEEK_API_KEY, DASHSCOPE_API_KEY,
+#                               AH_VISION_ENABLED, AH_VISION_MODEL,
+#                               RVS_KNOWLEDGE_DSN.  Never put credential
+#                               values in this compose file or its comments.
+#   RVS_DATA_VOLUME             explicit persistent volume name for /data
+#   RVS_ADMIN_TOKEN             admin bearer token
+#   RVS_ACCESS_TOKEN            user bearer token
+#
+# Optional variables:
+#   RVS_ARTIFACT_IMAGE          explicit platform image tag
+#   RVS_ARTIFACT_PORT           host loopback port; 0 (default) is ephemeral
+#   RVS_BUSINESS_PACK           must be unset/empty or equal to the manifest
+#                               pack; the launcher forces the manifest value
+#                               and rejects a conflict
+#   RVS_ARTIFACT_MANIFEST_SHA256 optional pinned manifest digest (64 hex)
+#   RVS_INSTANCE_NAME           display name pass-through
+#   RVS_ALLOWED_ORIGINS         optional browser origin allow-list
+#
+# The artifact is mounted read-only at /artifact, instance config read-only at
+# /config/instance.json, provider credentials read-only at
+# /config/provider.env, and only /data is writable.  Host port publishing is
+# loopback-only; Docker picks an ephemeral port when RVS_ARTIFACT_PORT=0.
+services:
+  platform:
+    image: "${RVS_ARTIFACT_IMAGE:-rvs-artifact-platform:local}"
+    build:
+      # Compose resolves this file's project directory to deploy/; the build
+      # context must therefore be the repository root, not deploy/.
+      context: ".."
+      dockerfile: Dockerfile
+      target: platform
+    # Keep the non-root identity explicit even though the platform stage
+    # already sets USER 10001:10001.
+    user: "10001:10001"
+    environment:
+      RVS_ARTIFACT_ROOT: "/artifact"
+      RVS_INSTANCE_CONFIG: "/config/instance.json"
+      RVS_BIND_HOST: "0.0.0.0"
+      RVS_PORT: "8000"
+      # The artifact carries its own product_ui; serve it from /artifact.
+      # No checkout or old ./product_ui directory is involved.
+      RVS_SERVE_STATIC: "true"
+      # Empty means "no request"; non-empty must match the artifact manifest.
+      RVS_BUSINESS_PACK: "${RVS_BUSINESS_PACK:-}"
+      RVS_ARTIFACT_MANIFEST_SHA256: "${RVS_ARTIFACT_MANIFEST_SHA256:-}"
+      RVS_INSTANCE_NAME: "${RVS_INSTANCE_NAME:-Agent 平台}"
+      RVS_ALLOWED_ORIGINS: "${RVS_ALLOWED_ORIGINS:-}"
+      RVS_ADMIN_TOKEN: "${RVS_ADMIN_TOKEN:?RVS_ADMIN_TOKEN is required}"
+      RVS_ACCESS_TOKEN: "${RVS_ACCESS_TOKEN:?RVS_ACCESS_TOKEN is required}"
+      # Provider credentials are not process passthrough; the explicit
+      # instance environment_file owns both provider keys.
+    volumes:
+      - "${RVS_ARTIFACT_HOST_DIR:?RVS_ARTIFACT_HOST_DIR must be one complete built v2 artifact}:/artifact:ro"
+      - "${RVS_INSTANCE_CONFIG_FILE:?RVS_INSTANCE_CONFIG_FILE must be the matching instance.json}:/config/instance.json:ro"
+      - "${RVS_PROVIDER_ENV_FILE:?RVS_PROVIDER_ENV_FILE must be an explicit provider env file}:/config/provider.env:ro"
+      - "artifact-data:/data"
+    ports:
+      - "127.0.0.1:${RVS_ARTIFACT_PORT:-0}:8000"
+    stop_grace_period: 30s
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  artifact-data:
+    # Pin the exact name instead of relying on the compose project prefix.
+    name: "${RVS_DATA_VOLUME:?RVS_DATA_VOLUME must be an explicit volume name}"

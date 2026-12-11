@@ -1,0 +1,58 @@
+# Independent PostgreSQL + pgvector database for the knowledge store.
+#
+# This file is deliberately separate from the product compose files: the
+# knowledge database is an optional dependency and must not change existing
+# startup.  It publishes one loopback-only port and keeps one explicit volume.
+#
+# Required variables (no defaults; the deployment fails closed when missing):
+#   KNOWLEDGE_DB_USER      database user (use a scratch/test name)
+#   KNOWLEDGE_DB_PASSWORD  generated password; never commit a real value
+#   KNOWLEDGE_DB_PORT      host loopback port (e.g. 55432)
+#   KNOWLEDGE_DB_VOLUME    explicit volume name (e.g. rvs-knowledge-test-data)
+#
+# Optional:
+#   KNOWLEDGE_DB_NAME      database name (default: rvs_knowledge)
+#
+# Generate test credentials outside the repository, for example:
+#   $env:KNOWLEDGE_DB_USER = "rvs_knowledge_test"
+#   $env:KNOWLEDGE_DB_PASSWORD = python -c "import secrets; print(secrets.token_urlsafe(24))"
+#   $env:KNOWLEDGE_DB_PORT = "55432"
+#   $env:KNOWLEDGE_DB_VOLUME = "rvs-knowledge-test-data"
+#
+# Start / stop one scratch database (always remove the volume afterwards):
+#   docker compose -p rvs-knowledge-test -f deploy/compose.knowledge.yml up -d
+#   $env:RVS_KNOWLEDGE_TEST_DSN = "postgresql://<user>:<password>@127.0.0.1:<port>/<db>"
+#   docker compose -p rvs-knowledge-test -f deploy/compose.knowledge.yml down -v
+#
+# The image is pinned by tag as requested; the host port is loopback only.
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: "${KNOWLEDGE_DB_USER:?KNOWLEDGE_DB_USER is required}"
+      POSTGRES_PASSWORD: "${KNOWLEDGE_DB_PASSWORD:?KNOWLEDGE_DB_PASSWORD is required}"
+      POSTGRES_DB: "${KNOWLEDGE_DB_NAME:-rvs_knowledge}"
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
+    ports:
+      - "127.0.0.1:${KNOWLEDGE_DB_PORT:?KNOWLEDGE_DB_PORT is required}:5432"
+    volumes:
+      - "knowledge-pgdata:/var/lib/postgresql/data"
+    healthcheck:
+      test:
+        - "CMD-SHELL"
+        - "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""
+      interval: 2s
+      timeout: 3s
+      retries: 30
+      start_period: 5s
+    shm_size: "256mb"
+    restart: "no"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  knowledge-pgdata:
+    name: "${KNOWLEDGE_DB_VOLUME:?KNOWLEDGE_DB_VOLUME must be an explicit volume name}"

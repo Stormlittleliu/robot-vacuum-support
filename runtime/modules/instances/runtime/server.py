@@ -22,7 +22,13 @@ from typing import Any
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import (
+    FileResponse,
+    JSONResponse,
+    PlainTextResponse,
+    Response,
+    StreamingResponse,
+)
 from pydantic import BaseModel, ConfigDict, Field
 
 try:
@@ -62,6 +68,7 @@ try:
     from .auth_guard import AuthFailureLimiter
     from .auth_store import AuthStore, AuthSubject
     from .http_obs import RequestLogMiddleware, get_request_id
+    from . import image_dialog
     from .metrics import PROMETHEUS_CONTENT_TYPE, MetricsRegistry
     from .handoff import (
         DEFAULT_OPERATOR,
@@ -110,6 +117,7 @@ except ImportError:  # artifact runtime is flat (server/store/worker on sys.path
     from auth_guard import AuthFailureLimiter  # type: ignore
     from auth_store import AuthStore, AuthSubject  # type: ignore
     from http_obs import RequestLogMiddleware, get_request_id  # type: ignore
+    import image_dialog  # type: ignore
     from metrics import PROMETHEUS_CONTENT_TYPE, MetricsRegistry  # type: ignore
     from handoff import (  # type: ignore
         DEFAULT_OPERATOR,
@@ -257,7 +265,10 @@ class CreateSession(BaseModel):
 
 
 class MessageRequest(BaseModel):
-    prompt: str = Field(min_length=1)
+    # Text-only clients keep sending just ``prompt``.  An image-only turn is
+    # possible when a valid session-scoped attachment id is supplied.
+    prompt: str = Field(default="")
+    attachment_ids: list[str] | None = None
 
 
 class ResumeRequest(BaseModel):
@@ -499,6 +510,12 @@ def _map_handoff_exception(exc: Exception) -> None:
 
 
 def _map_exception(exc: Exception) -> None:
+    if isinstance(exc, HTTPException):
+        # Routes sometimes call ``_map_exception`` inside a broad ``except``;
+        # preserve an already typed 4xx/503 instead of rewriting it as 500.
+        raise exc
+    if isinstance(exc, image_dialog.ImageDialogError):
+        _error(exc.status_code, exc.code, str(exc))
     if isinstance(exc, SessionNotFound):
         _error(404, "session_not_found", str(exc))
     if isinstance(exc, SessionBindingError):
@@ -746,6 +763,10 @@ def create_app(config) -> FastAPI:
     app.state.metrics = metrics
     app.state.audit = audit
     app.state.business_pack = _BUSINESS_PACK
+    # Image uploads live in the independent knowledge store and are optional:
+    # the handle is created lazily from RVS_KNOWLEDGE_DSN on first use, so a
+    # deployment without it keeps starting and reports 503 only for image turns.
+    app.state.knowledge = None
     # M4.2: application-level ban for repeated credential failures.  Disabled
     # when no token is configured (local/test mode), tunable through
     # RVS_AUTH_FAIL_LIMIT/WINDOW/BAN, state owned by this app instance only.
@@ -1822,6 +1843,26 @@ def create_app(config) -> FastAPI:
             if ctx_cm is not None:
                 ctx_cm.__enter__()
             try:
+                # Snapshot before any image/text route can persist the current
+                # user turn.  The ordinary worker receives the prior history
+                # plus the current prompt exactly once, matching the support
+                # path (which also snapshots before appending its user row).
+                worker_history = store.history(session_id)
+                # Run turns are offered to a configured visual pack even when
+                # they carry no attachment (text procedure/photo follow-ups).
+                # The pack declines unaffiliated text without touching the
+                # transcript, so the ordinary worker path still runs.  Only the
+                # explicit image path (or a configured pack) enters here.
+                if action == "run" and (
+                    body.get("attachment_ids") or _image_guide_configured()
+                ):
+                    if _run_image_turn(session_id, body, updates):
+                        _record_turn(
+                            "completed",
+                            None,
+                            (time.perf_counter() - turn_started) * 1000.0,
+                        )
+                        return
                 if SUPPORT_ENABLED:
                     if latency is not None:
                         with latency.span("server.turn_prepare", action=action):
@@ -1860,8 +1901,7 @@ def create_app(config) -> FastAPI:
                         updates.put({"type": "answer", **prepared.direct_payload})
                         return
                 else:
-                    history = store.history(session_id)
-                    request_body = {**body, "history": history}
+                    request_body = {**body, "history": worker_history}
 
                 def on_event(event):
                     if event.get("type") == "answer_delta":
@@ -1990,6 +2030,34 @@ def create_app(config) -> FastAPI:
                         pass
                 _record_turn(
                     "cancelled",
+                    None,
+                    (time.perf_counter() - turn_started) * 1000.0,
+                )
+            except image_dialog.ImageDialogError as exc:
+                # The stream has already started, so report the typed, safe
+                # failure as an error event instead of a fake answer.
+                try:
+                    store.append_message(session_id, "error", str(exc))
+                except Exception:
+                    pass
+                try:
+                    store.update(session_id, last_status="error")
+                except Exception:
+                    pass
+                updates.put(
+                    {
+                        "type": "error",
+                        "error": str(exc),
+                        "code": exc.code,
+                        "retryable": exc.status_code >= 500,
+                        "requires_configuration": exc.status_code == 503,
+                        "recoverable": False,
+                        "support": None,
+                        "retrieval": None,
+                    }
+                )
+                _record_turn(
+                    "error",
                     None,
                     (time.perf_counter() - turn_started) * 1000.0,
                 )
@@ -2124,16 +2192,29 @@ def create_app(config) -> FastAPI:
             headers["X-RVS-Cold"] = "1" if ctx.get("cold") else "0"
         return StreamingResponse(events(), media_type="text/event-stream", headers=headers)
 
-    def _handoff_or_reserve(session_id: str, prompt: str):
+    def _handoff_or_reserve(
+        session_id: str,
+        prompt: str,
+        attachment_ids: list[str] | None = None,
+    ):
         """Atomically choose human queue vs. agent run for one user message.
 
         The gate is shared with ``request_handoff``.  It is held only while the
         routing decision and reservation happen, never for the whole LLM run.
+        An image never enters the text-only human queue: while a human ticket is
+        waiting/active it is rejected under this same gate, before the queue,
+        any transcript row or a worker reservation.
         """
         try:
             with handoff.gate(session_id):
                 ticket = handoff.current(session_id)
                 if ticket and ticket.get("status") in {"waiting", "active"}:
+                    if attachment_ids:
+                        _error(
+                            409,
+                            "handoff_image_conflict",
+                            "当前会话正在人工处理中，暂不支持发送图片",
+                        )
                     routed = handoff.queue_user_message(session_id, prompt)
                     if routed is not None:
                         return "handoff", routed
@@ -2142,6 +2223,269 @@ def create_app(config) -> FastAPI:
             raise
         except Exception as exc:  # noqa: BLE001
             _map_handoff_exception(exc)
+
+    # ------------------------------------------------------------ image guide
+    def _knowledge_store():
+        """Lazily create the process-wide knowledge-store handle."""
+        held = getattr(app.state, "knowledge", None)
+        if held is not None:
+            return held
+        held = image_dialog.open_knowledge_store()
+        app.state.knowledge = held
+        return held
+
+    def _image_hook():
+        return image_dialog.guide_hook(_PACK_IMPL)
+
+    def _image_guide_configured() -> bool:
+        """Whether a *text* turn should be offered to the visual pack.
+
+        An attachment always takes the explicit image path (and is validated
+        before reservation).  Text is intercepted only when the pack hook and
+        the vision opt-in are both configured; otherwise the ordinary worker
+        path is untouched.
+        """
+        return _image_hook() is not None and image_dialog.vision_enabled()
+
+    def _require_image_guide(*, vision: bool) -> Any:
+        """Fail closed when the pack/vision/store capability is not configured."""
+        if _image_hook() is None:
+            _error(503, "image_guide_unavailable", "当前业务包不支持图片引导")
+        if vision and not image_dialog.vision_enabled():
+            _error(
+                503,
+                "vision_not_configured",
+                "视觉能力未配置（需要 AH_VISION_ENABLED=1）",
+            )
+        return _knowledge_store()
+
+    def _reject_image_during_handoff(
+        session_id: str, attachment_ids: list[str]
+    ) -> None:
+        """Return 409 before validation/queueing while a human ticket is open."""
+        if not attachment_ids:
+            return
+        try:
+            with handoff.gate(session_id):
+                ticket = handoff.current(session_id)
+                if ticket and ticket.get("status") in {"waiting", "active"}:
+                    _error(
+                        409,
+                        "handoff_image_conflict",
+                        "当前会话正在人工处理中，暂不支持发送图片",
+                    )
+        except HTTPException:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            _map_handoff_exception(exc)
+
+    def _validate_turn_attachments(session_id: str, attachment_ids: list[str]) -> Any:
+        """Check feature, ownership and existence *before* reserving a worker.
+
+        Capability/database failures are converted here to the stable,
+        user-safe ``ImageDialogError``/HTTP response.  An unavailable DSN must
+        never surface as an internal 500 or an internal traceback.
+        """
+        try:
+            knowledge = _require_image_guide(vision=True)
+            image_dialog.load_attachment_records(
+                knowledge, session_id, attachment_ids
+            )
+        except HTTPException:
+            raise
+        except image_dialog.ImageDialogError as exc:
+            _map_exception(exc)
+        except Exception:  # noqa: BLE001 - never leak an internal driver trace
+            _error(503, "knowledge_unavailable", "知识库暂时不可用")
+        return knowledge
+
+    def _media_payload(record: dict[str, Any]) -> Response:
+        return Response(
+            content=record["data"],
+            media_type=record["mime_type"],
+            headers={
+                "Cache-Control": "private, no-store",
+                "Pragma": "no-cache",
+                "X-Content-Type-Options": "nosniff",
+                "Content-Disposition": "inline",
+            },
+        )
+
+    def _persist_image_answer(
+        session_id: str,
+        knowledge: Any,
+        result: dict[str, Any],
+        updates: queue.Queue,
+    ) -> None:
+        images = image_dialog.assistant_media_descriptors(knowledge, result)
+        source_url = result.get("source_url")
+        source_page = result.get("source_page")
+        # Only the evidence fields validated by ``run_visual_turn`` cross the
+        # SSE/transcript boundary.  Never forward a bridge path or arbitrary
+        # result key.
+        evidence: dict[str, Any] = {}
+        citations = result.get("citations")
+        if isinstance(citations, list) and citations:
+            evidence["citations"] = citations
+        source_sha256 = result.get("source_sha256")
+        if isinstance(source_sha256, str) and source_sha256:
+            evidence["source_sha256"] = source_sha256
+        store.append_message(
+            session_id,
+            "assistant",
+            result["answer"],
+            images=images,
+            action=result["action"],
+            source_url=source_url,
+            source_page=source_page,
+            author={"kind": "assistant", "display_name": "机器人助手"},
+            **evidence,
+        )
+        store.update(session_id, last_status="completed")
+        updates.put(
+            {"type": "workspace", "path": str(store.workspace_path(session_id))}
+        )
+        updates.put(
+            {
+                "type": "answer",
+                "answer": result["answer"],
+                "images": images,
+                "action": result["action"],
+                "source_url": source_url,
+                "source_page": source_page,
+                "thread_id": None,
+                "usage": None,
+                "support": None,
+                "retrieval": None,
+                **evidence,
+            }
+        )
+
+    def _persist_scene_fallback_user(session_id: str, prompt: str) -> None:
+        """Persist the current user row before an ordinary (non-pack) worker.
+
+        The support execution path already appends its own user row in
+        ``prepare_run``; only the plain worker path needs this.  The caller
+        snapshots history before this write, so the current prompt is not fed
+        twice (once as history, once as ``prompt``).  Legacy packs without a
+        ``classify_scene`` hook keep the historical no-mutation fallback.
+        """
+        if SUPPORT_ENABLED:
+            return
+        store.append_message(
+            session_id,
+            "user",
+            prompt,
+            author={"kind": "user", "display_name": "用户"},
+        )
+
+    def _run_image_turn(
+        session_id: str, body: dict[str, Any], updates: queue.Queue
+    ) -> bool:
+        """Run the pack for one run turn; return False only for unaffiliated text.
+
+        Text-only turns never call the vision observer.  A scene-aware text
+        turn that falls through to the ordinary worker persists its user row
+        first, so conversation memory and the next scene decision both see the
+        topic switch.  A legacy pack without a scene hook keeps the old
+        unaffiliated fallback behaviour.  A turn with an attachment always ends
+        explicitly: either an answer or a typed error.
+        """
+        ids = [str(item) for item in (body.get("attachment_ids") or [])]
+        prompt = str(body.get("prompt") or "").strip()
+        records: list[dict[str, Any]] = []
+        if ids:
+            knowledge = _knowledge_store()
+            records = image_dialog.load_attachment_records(
+                knowledge, session_id, ids
+            )
+        else:
+            try:
+                knowledge = _knowledge_store()
+            except image_dialog.ImageDialogError:
+                # A pack configured for text without a usable knowledge store
+                # must not break the ordinary text path.
+                return False
+        # Scene routing needs assistant actions (a pending retake request);
+        # the ordinary model history remains action-free.
+        history = store.scene_history(session_id)
+        attachments = [
+            image_dialog.session_image_descriptor(
+                session_id, record["id"], record["mime_type"]
+            )
+            for record in records
+        ]
+        if records:
+            # Persist the user attachment exactly once, before the vision call,
+            # so an explicit provider failure does not erase the user's
+            # evidence.  Text-only rows are written only after the pack accepts
+            # the turn, which keeps unaffiliated text untouched.
+            store.append_message(
+                session_id,
+                "user",
+                prompt,
+                allow_empty=True,
+                attachments=attachments,
+                author={"kind": "user", "display_name": "用户"},
+            )
+        route = image_dialog.select_scene(
+            pack=_PACK_IMPL,
+            prompt=prompt,
+            history=history,
+            has_image=bool(records),
+        )
+        result: dict[str, Any] | None = None
+        if route is not None and route["scene"] == "generic":
+            if records:
+                # Ordinary image: separate generic multimodal adapter, no
+                # side-brush observer/schema and no T4 rule.
+                result = image_dialog.run_generic_image_turn(
+                    records=records,
+                    prompt=prompt,
+                )
+            elif route.get("needs_attachment"):
+                result = image_dialog.generic_attachment_request_payload()
+            else:
+                _persist_scene_fallback_user(session_id, prompt)
+                return False
+        else:
+            lookup = image_dialog.procedure_lookup(knowledge)
+            if latency is not None:
+                with latency.span("server.image_guide", action="run"):
+                    result = image_dialog.run_visual_turn(
+                        pack=_PACK_IMPL,
+                        records=records,
+                        prompt=prompt,
+                        history=history,
+                        lookup=lookup,
+                    )
+            else:
+                result = image_dialog.run_visual_turn(
+                    pack=_PACK_IMPL,
+                    records=records,
+                    prompt=prompt,
+                    history=history,
+                    lookup=lookup,
+                )
+        if result is None:
+            if records:
+                raise image_dialog.ImageDialogError(
+                    422,
+                    "image_guide_unaffiliated",
+                    "这张图片没有匹配的图片引导流程",
+                )
+            if route is not None:
+                _persist_scene_fallback_user(session_id, prompt)
+            return False
+        if not records:
+            store.append_message(
+                session_id,
+                "user",
+                prompt,
+                author={"kind": "user", "display_name": "用户"},
+            )
+        _persist_image_answer(session_id, knowledge, result, updates)
+        return True
 
     @dual(
         "/sessions/{session_id}/messages",
@@ -2157,11 +2501,29 @@ def create_app(config) -> FastAPI:
         },
     )
     def post_message(session_id: str, body: MessageRequest, request: Request):
+        prompt = str(body.prompt or "").strip()
+        attachment_ids = [str(item) for item in (body.attachment_ids or [])]
+        if len(attachment_ids) > 1:
+            _error(422, "too_many_attachments", "一次只能附带一张图片")
+        if not prompt and not attachment_ids:
+            _error(422, "empty_message", "请输入消息或附带一张图片")
+        # A human ticket wins before any attachment validation: the reply is
+        # rejected under the same handoff gate, with no queue row, transcript
+        # row or worker reservation.  Text handoff keeps its existing path.
+        if attachment_ids:
+            _reject_image_during_handoff(session_id, attachment_ids)
+            # Ownership/existence are checked here, before a worker reservation
+            # or any transcript row is created.  A guessed id from another
+            # session of the same user is a plain 404.
+            _validate_turn_attachments(session_id, attachment_ids)
+        request_payload: dict[str, Any] = {"prompt": prompt}
+        if attachment_ids:
+            request_payload["attachment_ids"] = attachment_ids
         if latency is None:
-            kind, value = _handoff_or_reserve(session_id, body.prompt)
+            kind, value = _handoff_or_reserve(session_id, prompt, attachment_ids)
             if kind == "handoff":
                 return _handoff_sse(value["ticket"], value["message"])
-            return _sse(session_id, {"prompt": body.prompt}, "run", value, request=request)
+            return _sse(session_id, request_payload, "run", value, request=request)
         request_id = request.headers.get("X-RVS-Request-Id") or latency.new_id("req")
         turn_id = request.headers.get("X-RVS-Turn-Id") or latency.new_id("turn")
         cold = manager.peek(session_id) is None
@@ -2174,13 +2536,15 @@ def create_app(config) -> FastAPI:
         with latency.bind_context(**ctx):
             latency.point("server.receive", path="/messages", cold=cold)
             with latency.span("server.reserve", cold=cold):
-                kind, value = _handoff_or_reserve(session_id, body.prompt)
+                kind, value = _handoff_or_reserve(
+                    session_id, prompt, attachment_ids
+                )
             if kind == "handoff":
                 return _handoff_sse(value["ticket"], value["message"])
             request_span = latency.open_span("server.request", cold=cold)
             return _sse(
                 session_id,
-                {"prompt": body.prompt},
+                request_payload,
                 "run",
                 value,
                 latency_ctx=ctx,
@@ -2271,6 +2635,75 @@ def create_app(config) -> FastAPI:
                 _error(404, "file_not_found", str(exc))
             _map_exception(exc)
         return FileResponse(target, filename=target.name)
+
+    # ------------------------------------------------------------ images
+    @dual(
+        "/sessions/{session_id}/images",
+        ["POST"],
+        tags=["图片"],
+        summary="上传会话图片（multipart field file，最大 5 MiB）",
+        status_code=201,
+        responses={
+            201: {"description": "已归一化的媒体描述"},
+            **API_ERROR_RESPONSES,
+        },
+    )
+    def upload_session_image(session_id: str, file: UploadFile = File(...)):
+        try:
+            store.get(session_id)
+            knowledge = _require_image_guide(vision=True)
+        except Exception as exc:  # noqa: BLE001
+            _map_exception(exc)
+        data = file.file.read(image_dialog.MAX_IMAGE_BYTES + 1)
+        if len(data) > image_dialog.MAX_IMAGE_BYTES:
+            _error(413, "image_too_large", "图片不能超过 5 MiB")
+        try:
+            normalised, mime_type = image_dialog.normalize_image(data)
+            image_id = image_dialog.new_image_id()
+            image_dialog.put_session_image(
+                knowledge, session_id, image_id, mime_type, normalised
+            )
+        except Exception as exc:  # noqa: BLE001
+            _map_exception(exc)
+        descriptor = image_dialog.session_image_descriptor(
+            session_id, image_id, mime_type
+        )
+        return JSONResponse(
+            status_code=201,
+            content=descriptor,
+            headers={"Cache-Control": "private, no-store"},
+        )
+
+    @dual(
+        "/sessions/{session_id}/images/{image_id}",
+        ["GET"],
+        tags=["图片"],
+        summary="读取会话图片（私有缓存）",
+    )
+    def get_session_image(session_id: str, image_id: str):
+        try:
+            store.get(session_id)
+            knowledge = _knowledge_store()
+            record = image_dialog.load_attachment_records(
+                knowledge, session_id, [image_id]
+            )[0]
+        except Exception as exc:  # noqa: BLE001
+            _map_exception(exc)
+        return _media_payload(record)
+
+    @dual(
+        "/knowledge/media/{media_id}",
+        ["GET"],
+        tags=["图片"],
+        summary="读取知识库媒体（需要普通访问凭据）",
+    )
+    def get_knowledge_media(media_id: str):
+        try:
+            knowledge = _knowledge_store()
+            record = image_dialog.load_media_record(knowledge, media_id)
+        except Exception as exc:  # noqa: BLE001
+            _map_exception(exc)
+        return _media_payload(record)
 
     # ------------------------------------------------------------ telemetry
     # M3: internal-only endpoint (nginx 127.0.0.1:8083 proxies here; the public
