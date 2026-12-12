@@ -36,6 +36,6 @@
 - 产品与运行：[README.md](README.md)
 - 独立发布边界与本地资产：[docs/standalone.md](docs/standalone.md)
 - 评测：[eval/README.md](eval/README.md)
-- 人工审核：[docs/manual-review.md](docs/manual-review.md)
-- 本轮审核分析：[docs/review-round-1-analysis.md](docs/review-round-1-analysis.md)
+- 人工审核与评测口径：[eval/README.md](eval/README.md)
+- 项目总览：[docs/PROJECT.md](docs/PROJECT.md)
 - 进度与边界：本仓库不包含父工作区计划；以 README、`docs/standalone.md` 和当前任务记录为准
