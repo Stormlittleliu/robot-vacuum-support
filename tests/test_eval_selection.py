@@ -136,13 +136,18 @@ def test_stale_review_is_historical_and_does_not_enter_selection(tmp_path):
 def test_source_drift_waiver_is_scoped_to_requirement_quotes(tmp_path):
     """requirement-only 漂移可豁免；知识库漂移或引用缺失不可豁免。
 
-    v1.2 re-freeze 之后当前快照与 README 一致，因此真实数据集不应再有漂移；
-    豁免语义用合成 suite（只改声明的 README 哈希）验证，不去改真实数据集。
+    README 已改写为当前项目说明，历史需求原文保留在附录；因此真实审计只允许
+    README 的 requirement drift 在引文完整时按既有 waiver 放行，知识漂移或引用
+    缺失仍不可豁免。合成 suite 继续验证豁免边界，不改真实数据集。
     """
     current = source_drift.build_source_drift_audit()
     assert current["ok"] is True
-    assert current["requirement_drift"] == []
-    assert current["waived"] is False
+    assert {row["path"] for row in current["requirement_drift"]} <= {"README.md"}
+    assert current["knowledge_drift"] == []
+    assert current["quote_failures"] == []
+    assert current["waived"] is (current["requirement_drift"] != [])
+    if current["waived"]:
+        assert current["waiver"]["scope"] == "requirement-only source hash drift"
 
     base = tmp_path / "v1"
     shutil.copytree(source_drift.DATASET_DIR, base)
