@@ -151,7 +151,7 @@ _TOOLBOXES: dict[str, ToolboxMeta] = {
             description="笔记、长期记忆、翻译与总结；新建场景的默认工具盒。",
             category=ToolboxCategory.PROJECT,
             project="agent-harness",
-            source="modules/runtime/office_tools.py",
+            source="modules/tools/office.py",
             tools=(
                 "list_notes",
                 "read_note",
@@ -386,7 +386,7 @@ def _box(name: str, tools: tuple, **kwargs: Any) -> Toolbox:
 
 def _office() -> Toolbox:
     """通用兜底盒：笔记检索 / 读写 / 长期记忆 / 翻译 / 总结。"""
-    from modules.runtime.office_tools import MemoryStore, NoteStore, build_office_tools
+    from modules.tools.office import MemoryStore, NoteStore, build_office_tools
 
     store = NoteStore(
         runtime_path("office", "seed_notes"),

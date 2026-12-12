@@ -15,10 +15,15 @@ request bodies and provider response bodies are never logged or copied into
 exception text.  The only provider detail that may cross the boundary is the
 numeric HTTP status.
 
-The public entry point is :func:`observe_image`; callers receive either a
-schema-checked observation or :class:`VisionUnavailable`.  Provider-controlled
-description text is never returned: the ``description`` field is a canonical
-plain-text rendering of the validated enums.
+The legacy public entry point is :func:`observe_image`, which keeps its fixed
+image-observation schema for older routes.  :func:`observe_profile` is the
+generic entry point: the business pack declares the focus, field names and
+allowed enum values, and the adapter returns exactly those declared fields.
+Callers receive either a schema-checked observation or
+:class:`VisionUnavailable`.  Provider-controlled description text is never
+returned: the legacy ``description`` field is a canonical plain-text rendering
+of the validated enums, and the generic path drops every undeclared provider
+field.
 """
 from __future__ import annotations
 
@@ -28,8 +33,16 @@ import json
 import os
 import re
 import warnings
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+if TYPE_CHECKING:
+    # The contract lives in the platform/business boundary module and is
+    # created in parallel.  Runtime access is structural so this module never
+    # depends on a concrete business pack.
+    from modules.business.protocol import ObservationProfile
 
 DEFAULT_MODEL = "deepseek-flash"
 DEFAULT_BASE_URL = "https://api.deepseek.com"
@@ -44,6 +57,7 @@ MAX_IMAGE_BYTES = 10 * 1024 * 1024
 MAX_RESPONSE_BYTES = 1024 * 1024
 MAX_DESCRIPTION_CHARS = 500
 MAX_FOCUS_CHARS = 200
+MAX_PROFILE_FOCUS_CHARS = 200
 MAX_TOKENS = 512
 MAX_GENERIC_PROMPT_CHARS = 4000
 MAX_GENERIC_ANSWER_CHARS = 4000
@@ -112,6 +126,14 @@ _GENERIC_SYSTEM_PROMPT = (
     "你是一个中文通用助手。只根据用户提供的图片和当前问题回答；"
     "如果图片看不清或信息不足，要明确说明，不要猜测，不要编造图片中"
     "不存在的内容，也不要声称已经完成任何维修或操作。"
+)
+
+_PROFILE_SYSTEM_PROMPT = (
+    "你是一个只做图像观察的视觉模块。只描述图片中直接可见的客观属性；"
+    "不得推断或声称任何操作、流程或处理动作已经执行或完成，"
+    "也不得给出结论或建议。看不清时按 schema 中声明的取值如实标记，"
+    "不要猜测。只输出一个 JSON 对象，不要输出 Markdown 代码块或额外解释。"
+    "严格使用给定字段名和枚举值，不得新增字段。"
 )
 
 _FENCED_JSON = re.compile(
@@ -206,6 +228,18 @@ def _normalised_focus(focus: str) -> str:
     return value[:MAX_FOCUS_CHARS]
 
 
+def _normalised_profile_focus(focus: str) -> str:
+    """Normalise the pack-declared focus without adding platform vocabulary.
+
+    The focus comes from a trusted pack, but it is still a single bounded text
+    hint rather than a place to smuggle instructions or newlines.
+    """
+    value = " ".join(focus.split())
+    if not value:
+        value = "图片中直接可见的客观属性"
+    return value[:MAX_PROFILE_FOCUS_CHARS]
+
+
 def _model_name() -> str:
     value = (os.getenv(MODEL_ENV) or "").strip()
     if not value:
@@ -286,6 +320,129 @@ def _build_payload(raw: bytes, mime_type: str, focus: str, model: str) -> dict:
         "model": model,
         "messages": [
             {"role": "system", "content": _SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": _data_uri(raw, mime_type)},
+                    },
+                    {"type": "text", "text": user_text},
+                ],
+            },
+        ],
+        "temperature": 0,
+        "max_tokens": MAX_TOKENS,
+        "thinking": {"type": "disabled"},
+        "response_format": {"type": "json_object"},
+    }
+
+
+def _profile_expectations(
+    profile: "ObservationProfile",
+) -> tuple[
+    str,
+    tuple[tuple[str, tuple[str, ...], dict[str, str]], ...],
+    dict[str, str],
+    dict[str, Any],
+]:
+    """Validate one structural profile and derive its defaults and schema.
+
+    Returns ``(focus, declarations, defaults, schema)``.  ``declarations``
+    holds ``(field_name, declared_values, canonical_lookup)`` in profile order.
+    A malformed profile is a programming error in the pack, so it fails before
+    any credential or network access.
+    """
+    focus = getattr(profile, "focus", None)
+    fields = getattr(profile, "fields", None)
+    fallback = getattr(profile, "fallback", None)
+    if not isinstance(focus, str):
+        raise TypeError("profile.focus must be a string")
+    if not isinstance(fields, Mapping):
+        raise TypeError("profile.fields must be a mapping")
+    if not isinstance(fallback, Mapping):
+        raise TypeError("profile.fallback must be a mapping")
+    if not fields:
+        raise ValueError("profile.fields must not be empty")
+
+    declarations: list[tuple[str, tuple[str, ...], dict[str, str]]] = []
+    for name, values in fields.items():
+        if not isinstance(name, str) or not name or name != name.strip():
+            raise ValueError("profile.fields keys must be non-empty strings")
+        if isinstance(values, (str, bytes, bytearray)) or not isinstance(
+            values, Sequence
+        ):
+            raise TypeError("profile.fields values must be sequences of strings")
+        enum_values = tuple(values)
+        if not enum_values:
+            raise ValueError("profile.fields values must not be empty")
+        canonical: dict[str, str] = {}
+        for value in enum_values:
+            if (
+                not isinstance(value, str)
+                or not value
+                or value != value.strip()
+            ):
+                raise ValueError(
+                    "profile.fields enum values must be non-empty strings"
+                )
+            key = value.lower()
+            existing = canonical.get(key)
+            if existing is not None and existing != value:
+                raise ValueError(
+                    "profile.fields enum values must be unique ignoring case"
+                )
+            canonical[key] = value
+        declarations.append((name, enum_values, canonical))
+
+    if set(fallback.keys()) != set(fields.keys()):
+        raise ValueError(
+            "profile.fallback must define exactly the declared fields"
+        )
+    defaults: dict[str, str] = {}
+    for name, _enum_values, canonical in declarations:
+        value = fallback[name]
+        if not isinstance(value, str):
+            raise TypeError("profile.fallback values must be strings")
+        selected = canonical.get(value.strip().lower())
+        if selected is None:
+            raise ValueError(
+                "profile.fallback values must be declared enum values"
+            )
+        defaults[name] = selected
+
+    schema = {
+        "type": "object",
+        "properties": {
+            name: {"type": "string", "enum": list(enum_values)}
+            for name, enum_values, _canonical in declarations
+        },
+        "required": [name for name, _values, _canonical in declarations],
+        "additionalProperties": False,
+    }
+    return _normalised_profile_focus(focus), tuple(declarations), defaults, schema
+
+
+def _build_profile_payload(
+    raw: bytes,
+    mime_type: str,
+    focus: str,
+    schema: dict[str, Any],
+    model: str,
+) -> dict:
+    schema_text = json.dumps(
+        schema, ensure_ascii=False, separators=(",", ":")
+    )
+    user_text = (
+        f"观察重点：{focus}\n"
+        "只根据图片中直接可见的内容填写字段。必须严格使用下面的 JSON Schema："
+        "字段名、枚举值和结构都不能改动，不得输出 schema 之外的字段。\n"
+        f"JSON Schema：{schema_text}"
+    )
+    return {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": _PROFILE_SYSTEM_PROMPT},
             {
                 "role": "user",
                 "content": [
@@ -538,6 +695,42 @@ def _parse_observation(payload: object) -> dict | None:
     }
 
 
+def _parse_profile_observation(
+    payload: object,
+    declarations: tuple[tuple[str, tuple[str, ...], dict[str, str]], ...],
+    defaults: dict[str, str],
+) -> dict[str, str]:
+    """Project provider content onto exactly the profile's declared fields.
+
+    Missing, non-string or undeclared enum values make the whole response a
+    schema non-match, so the precise profile defaults are returned.  Extra
+    provider keys and prose are never copied across the boundary.
+    """
+    text = _content_text(payload)
+    if text is None:
+        return dict(defaults)
+    text = _strip_code_fence(text)
+    if not text:
+        return dict(defaults)
+    try:
+        data = json.loads(text)
+    except (json.JSONDecodeError, ValueError):
+        return dict(defaults)
+    if not isinstance(data, dict):
+        return dict(defaults)
+
+    result: dict[str, str] = {}
+    for name, _enum_values, canonical in declarations:
+        value = data.get(name)
+        if not isinstance(value, str):
+            return dict(defaults)
+        selected = canonical.get(value.strip().lower())
+        if selected is None:
+            return dict(defaults)
+        result[name] = selected
+    return result
+
+
 def _histogram_percentile(
     histogram: list[int], total: int, percentile: int
 ) -> int:
@@ -624,6 +817,36 @@ def answer_image_question(
     return answer
 
 
+def observe_profile(
+    data: bytes, mime_type: str, *, profile: "ObservationProfile"
+) -> dict[str, str]:
+    """Observe one image against a generic, pack-declared profile.
+
+    ``profile.focus`` is sent as the trusted observation hint.  The prompt
+    includes an exact generated JSON Schema for ``profile.fields`` and their
+    ordered enum values.  The returned mapping contains exactly the declared
+    field names and canonical declared enum values; undeclared provider keys
+    and prose never cross the boundary.
+
+    Any malformed, missing or undeclared value returns fresh copies of
+    ``profile.fallback``.  A crushed-dark image returns those defaults before
+    the credential check and before any provider call.  Transport and
+    configuration failures remain the typed :class:`VisionUnavailable`.
+    """
+    raw = _validated_image(data)
+    normalised_mime = _normalised_mime_type(mime_type)
+    focus_text, declarations, defaults, schema = _profile_expectations(profile)
+    if _exposure_is_unreadable(raw):
+        # The deterministic dark-image gate wins before credentials/network.
+        return dict(defaults)
+    key = _api_key()
+    payload = _build_profile_payload(
+        raw, normalised_mime, focus_text, schema, _model_name()
+    )
+    response_payload = _post_json(_endpoint(), payload, key)
+    return _parse_profile_observation(response_payload, declarations, defaults)
+
+
 def observe_image(data: bytes, mime_type: str, *, focus: str) -> dict:
     """Observe visible properties in one image.
 
@@ -648,4 +871,9 @@ def observe_image(data: bytes, mime_type: str, *, focus: str) -> dict:
     return parsed if parsed is not None else _safe_unclear()
 
 
-__all__ = ["VisionUnavailable", "answer_image_question", "observe_image"]
+__all__ = [
+    "VisionUnavailable",
+    "answer_image_question",
+    "observe_image",
+    "observe_profile",
+]

@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from core.evaluation.tasks import REFUSAL_HINTS
+from modules.evaluation.tasks import REFUSAL_HINTS
 
 
 @dataclass

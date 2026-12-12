@@ -25,6 +25,17 @@ from typing import Any
 from modules.business.protocol import PackContext, ToolSpec
 
 from . import docatlas
+from .observation import (
+    CONDITION_VALUES,
+    PART_VALUES,
+    SIDE_BRUSH_SCENE_ID,
+    VISIBILITY_VALUES,
+    ObservationSkillError,
+    VisualRoute,
+    VisualTurn,
+    load_side_brush_observation_profile,
+    normalise_observation,
+)
 
 _LOGGER = logging.getLogger(__name__)
 DOCATLAS_FAILURE_LOG_PREFIX = "docatlas_bridge_failure"
@@ -45,12 +56,15 @@ ACTION_IDENTIFY_CORRECT_PART = "identify_correct_part"
 ACTION_CONFIRM_MODEL = "confirm_model"
 ACTION_NO_PROCEDURE = "no_procedure"
 
-SCENE_SIDE_BRUSH = "side_brush"
+SCENE_SIDE_BRUSH = SIDE_BRUSH_SCENE_ID
 SCENE_GENERIC = "generic"
 
-VISIBILITY_VALUES = frozenset({"clear", "unclear"})
-PART_VALUES = frozenset({"side_brush", "other", "unknown"})
-CONDITION_VALUES = frozenset({"obstructed", "clear", "unknown"})
+# Opaque route kinds returned by the typed visual contract.  ``guided`` is the
+# only kind this pack handles; generic/request-image turns stay with the
+# platform's ordinary image dialog.
+ROUTE_GENERIC = "generic"
+ROUTE_REQUEST_IMAGE = "request_image"
+ROUTE_GUIDED = "guided"
 
 # ---------------------------------------------------------------------------
 # Text detection
@@ -978,38 +992,14 @@ def _classify_scene(prompt: str, history: Any, *, has_image: bool) -> str:
     return SCENE_GENERIC
 
 
-def _is_affiliated(prompt: str, history: Any, observation: Any) -> bool:
-    """Only explicit side-brush scene turns use this pack's custom guide."""
-    return (
-        _classify_scene(prompt, history, has_image=observation is not None)
-        == SCENE_SIDE_BRUSH
-    )
-
-
 # ---------------------------------------------------------------------------
 # Observation / lookup handling
 # ---------------------------------------------------------------------------
 
 
 def _normalise_observation(observation: Any) -> dict[str, str] | None:
-    if observation is None:
-        return None
-    if not isinstance(observation, Mapping):
-        return {
-            "visibility": "unclear",
-            "part": "unknown",
-            "condition": "unknown",
-            "description": "",
-        }
-    visibility = _text(observation.get("visibility")).lower()
-    part = _text(observation.get("part")).lower()
-    condition = _text(observation.get("condition")).lower()
-    return {
-        "visibility": visibility if visibility in VISIBILITY_VALUES else "unclear",
-        "part": part if part in PART_VALUES else "unknown",
-        "condition": condition if condition in CONDITION_VALUES else "unknown",
-        "description": _text(observation.get("description")),
-    }
+    """Compatibility alias; the pack-owned profile lives in observation.py."""
+    return normalise_observation(observation)
 
 
 def _lookup_procedure(
@@ -1390,6 +1380,94 @@ def _identify_correct_part() -> dict[str, Any]:
     }
 
 
+def _legacy_scene_payload(route: VisualRoute) -> dict[str, Any]:
+    """Translate the typed route back to the legacy ``classify_scene`` dict."""
+    if route.kind == ROUTE_GUIDED:
+        return {
+            "scene": route.scene_id or SCENE_SIDE_BRUSH,
+            "needs_attachment": False,
+        }
+    return {
+        "scene": SCENE_GENERIC,
+        "needs_attachment": route.kind == ROUTE_REQUEST_IMAGE,
+    }
+
+
+def _guide_side_brush_turn(
+    *,
+    prompt: str,
+    history: Any,
+    observation: Any,
+    lookup: Callable[..., Any],
+) -> dict[str, Any]:
+    """Observation/text branches shared by the typed and legacy guide hooks."""
+    normalised = normalise_observation(observation)
+    if normalised is not None:
+        if normalised["visibility"] != "clear":
+            return _with_t4_guidance(
+                _request_closer_photo(),
+                prompt=prompt,
+                history=history,
+                lookup=lookup,
+            )
+        if normalised["part"] == "other":
+            return _with_t4_guidance(
+                _identify_correct_part(),
+                prompt=prompt,
+                history=history,
+                lookup=lookup,
+            )
+        if normalised["part"] == "unknown":
+            return _with_t4_guidance(
+                _request_closer_photo(),
+                prompt=prompt,
+                history=history,
+                lookup=lookup,
+            )
+        if normalised["condition"] == "obstructed":
+            return _procedure_turn(
+                action=ACTION_CLEAN_SIDE_BRUSH,
+                prompt=prompt,
+                history=history,
+                lookup=lookup,
+            )
+        if normalised["condition"] == "clear":
+            return _with_t4_guidance(
+                _ask_symptoms(),
+                prompt=prompt,
+                history=history,
+                lookup=lookup,
+            )
+        # A clear photo with an unknown condition is not enough to start a
+        # disassembly procedure; ask for a closer look instead.
+        return _with_t4_guidance(
+            _request_closer_photo(),
+            prompt=prompt,
+            history=history,
+            lookup=lookup,
+        )
+
+    # A short acknowledgement of a pending retake still has no attachment;
+    # ask for the upload instead of treating it as a symptom description.
+    if _pending_side_brush_retake(history) and _is_upload_ack(prompt):
+        return _request_upload()
+    # Text that asks us to inspect a photo needs an attachment.  Do this
+    # before the generic text fallback so the pack cannot answer with a
+    # visual verdict it never observed.
+    if _photo_analysis_requested(prompt):
+        # Negative-control turn: there is no image to reference, so do not
+        # attach a diagram or source that would imply one was observed.
+        return _request_upload()
+    if _wants_procedure(prompt, history):
+        return _procedure_turn(
+            action=ACTION_SHOW_PROCEDURE,
+            prompt=prompt,
+            history=history,
+            lookup=lookup,
+        )
+    return _ask_symptoms(observed=False)
+
+
 # ---------------------------------------------------------------------------
 # Business pack
 # ---------------------------------------------------------------------------
@@ -1417,6 +1495,40 @@ class RobotVacuumVisualPack:
             "models": [MODEL_T4],
         }
 
+    def select_visual_route(self, turn: VisualTurn) -> VisualRoute:
+        """Translate the existing scene decision into a typed visual route.
+
+        ``generic`` and ``request_image`` stay with the platform's ordinary
+        image dialog.  ``guided`` carries the opaque pack-owned scene id and,
+        only for a real attachment, the observation profile selected from the
+        packaged skill.  Text-only guided turns do not open the skill body.
+
+        A selected-but-broken skill fails closed: the typed error propagates so
+        the platform's existing route boundary maps it to ``image_guide_failed``
+        before any observer/provider call.  It must never downgrade to the
+        unrestricted generic image route or fake a profile/focus fallback.
+        """
+        has_image = bool(turn.has_image)
+        scene = _classify_scene(turn.prompt, turn.history, has_image=has_image)
+        if scene == SCENE_SIDE_BRUSH:
+            profile = None
+            if has_image:
+                try:
+                    profile = load_side_brush_observation_profile()
+                except ObservationSkillError as exc:
+                    _LOGGER.warning(
+                        "observation_skill_failure %s", exc.code
+                    )
+                    raise
+            return VisualRoute(
+                kind=ROUTE_GUIDED,
+                scene_id=SCENE_SIDE_BRUSH,
+                observation_profile=profile,
+            )
+        if not has_image and _photo_analysis_requested(turn.prompt):
+            return VisualRoute(kind=ROUTE_REQUEST_IMAGE)
+        return VisualRoute(kind=ROUTE_GENERIC)
+
     def classify_scene(
         self,
         *,
@@ -1428,16 +1540,43 @@ class RobotVacuumVisualPack:
 
         The optional platform hook uses this dict; ``generic`` means the
         ordinary assistant/multimodal path, never the T4 side-brush guide.
+        The legacy classifier is used directly so this hook never opens the
+        selected observation skill body.
         """
-        scene = _classify_scene(prompt, history, has_image=bool(has_image))
+        has_image = bool(has_image)
+        scene = _classify_scene(prompt, history, has_image=has_image)
+        if scene == SCENE_SIDE_BRUSH:
+            return {"scene": SCENE_SIDE_BRUSH, "needs_attachment": False}
         return {
-            "scene": scene,
+            "scene": SCENE_GENERIC,
             "needs_attachment": bool(
-                scene == SCENE_GENERIC
-                and not has_image
-                and _photo_analysis_requested(prompt)
+                not has_image and _photo_analysis_requested(prompt)
             ),
         }
+
+    def guide_visual_turn(
+        self,
+        *,
+        scene_id: str,
+        turn: VisualTurn,
+        observation: Any,
+        lookup: Callable[[str, str], Any],
+    ) -> dict[str, Any] | None:
+        """Guide one already-selected specialist scene.
+
+        The route decision is final: this method never reclassifies the turn.
+        Unknown/generic scene ids return ``None`` so the platform keeps its
+        normal image-dialog path.  The observation branches are the same ones
+        used by the legacy ``guide_image_turn`` hook.
+        """
+        if scene_id != SCENE_SIDE_BRUSH:
+            return None
+        return _guide_side_brush_turn(
+            prompt=turn.prompt,
+            history=turn.history,
+            observation=observation,
+            lookup=lookup,
+        )
 
     def guide_image_turn(
         self,
@@ -1455,74 +1594,23 @@ class RobotVacuumVisualPack:
         ``title`` / ``source_url`` / ``source_page`` / ``steps``.  The method
         never claims that a repair succeeded merely because a photo was seen.
         """
-        if not _is_affiliated(prompt, history, observation):
+        has_image = observation is not None
+        turn = VisualTurn(
+            prompt=prompt,
+            history=history,
+            has_image=has_image,
+        )
+        # The legacy hook already has the observation, so it reuses the pack
+        # classifier and shared handler directly.  It must not open the
+        # selected skill merely to route the turn.
+        if _classify_scene(prompt, history, has_image=has_image) != SCENE_SIDE_BRUSH:
             return None
-
-        normalised = _normalise_observation(observation)
-        if normalised is not None:
-            if normalised["visibility"] != "clear":
-                return _with_t4_guidance(
-                    _request_closer_photo(),
-                    prompt=prompt,
-                    history=history,
-                    lookup=lookup,
-                )
-            if normalised["part"] == "other":
-                return _with_t4_guidance(
-                    _identify_correct_part(),
-                    prompt=prompt,
-                    history=history,
-                    lookup=lookup,
-                )
-            if normalised["part"] == "unknown":
-                return _with_t4_guidance(
-                    _request_closer_photo(),
-                    prompt=prompt,
-                    history=history,
-                    lookup=lookup,
-                )
-            if normalised["condition"] == "obstructed":
-                return _procedure_turn(
-                    action=ACTION_CLEAN_SIDE_BRUSH,
-                    prompt=prompt,
-                    history=history,
-                    lookup=lookup,
-                )
-            if normalised["condition"] == "clear":
-                return _with_t4_guidance(
-                    _ask_symptoms(),
-                    prompt=prompt,
-                    history=history,
-                    lookup=lookup,
-                )
-            # A clear photo with an unknown condition is not enough to start a
-            # disassembly procedure; ask for a closer look instead.
-            return _with_t4_guidance(
-                _request_closer_photo(),
-                prompt=prompt,
-                history=history,
-                lookup=lookup,
-            )
-
-        # A short acknowledgement of a pending retake still has no attachment;
-        # ask for the upload instead of treating it as a symptom description.
-        if _pending_side_brush_retake(history) and _is_upload_ack(prompt):
-            return _request_upload()
-        # Text that asks us to inspect a photo needs an attachment.  Do this
-        # before the generic text fallback so the pack cannot answer with a
-        # visual verdict it never observed.
-        if _photo_analysis_requested(prompt):
-            # Negative-control turn: there is no image to reference, so do not
-            # attach a diagram or source that would imply one was observed.
-            return _request_upload()
-        if _wants_procedure(prompt, history):
-            return _procedure_turn(
-                action=ACTION_SHOW_PROCEDURE,
-                prompt=prompt,
-                history=history,
-                lookup=lookup,
-            )
-        return _ask_symptoms(observed=False)
+        return self.guide_visual_turn(
+            scene_id=SCENE_SIDE_BRUSH,
+            turn=turn,
+            observation=observation,
+            lookup=lookup,
+        )
 
 
 __all__ = [
@@ -1537,6 +1625,9 @@ __all__ = [
     "MODEL_MIJIA_1C",
     "MODEL_T4",
     "PROCEDURE_SIDE_BRUSH",
+    "ROUTE_GENERIC",
+    "ROUTE_GUIDED",
+    "ROUTE_REQUEST_IMAGE",
     "RobotVacuumVisualPack",
     "SCENE_GENERIC",
     "SCENE_SIDE_BRUSH",

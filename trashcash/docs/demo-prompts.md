@@ -11,15 +11,15 @@
 | 入口 | 路径 | 用法 |
 |---|---|---|
 | 现场产品 | <http://127.0.0.1:8902/> | 真实会话入口。演示前确认已启动；本次只读检查时 `running=false`，未启动/未重启，详见 0.5。 |
-| 交互演示卡 | [outputs/demo-kit-v1/index.html](standalone.md#未包含) | 本文的离线版：6 张场景卡、一键复制提示词、实际回答节选、停止条件。离线打开，不调模型。 |
-| 已录制回放 | [outputs/delivery-closeout-v1/demo/replay.html](standalone.md#未包含) | final12 已持久化记录的确定性回放，明确标注“录屏回放”，0 次新模型调用。 |
+| 交互演示卡 | [outputs/demo-kit-v1/index.html](../../docs/standalone.md#未包含) | 本文的离线版：6 张场景卡、一键复制提示词、实际回答节选、停止条件。离线打开，不调模型。 |
+| 已录制回放 | [outputs/delivery-closeout-v1/demo/replay.html](../../docs/standalone.md#未包含) | final12 已持久化记录的确定性回放，明确标注“录屏回放”，0 次新模型调用。 |
 
 配套证据：
 
-- 回放逐字稿：[transcript.json](standalone.md#未包含)
-- 回放路径清单：[routes.json](standalone.md#未包含)
-- final12 验收报告：[acceptance12/report.json](standalone.md#未包含)
-- 本批维护报告：[outputs/demo-kit-v1/report.json](standalone.md#未包含)
+- 回放逐字稿：[transcript.json](../../docs/standalone.md#未包含)
+- 回放路径清单：[routes.json](../../docs/standalone.md#未包含)
+- final12 验收报告：[acceptance12/report.json](../../docs/standalone.md#未包含)
+- 本批维护报告：[outputs/demo-kit-v1/report.json](../../docs/standalone.md#未包含)
 
 ### 0.2 这些提示词是什么
 
@@ -88,7 +88,7 @@ Set-Location "E:/CODE/Myproject/agent-workspace/robot-vacuum-support"
 
 > 所以严格按资料回答：**点阵投影的作用是“测出距离和形状”**，但“怎么算出来的”这一步，知识库没有依据，我不做推测性补充。
 
-来源：[PDF 会话 transcript](standalone.md#未包含)、[final12 报告](standalone.md#未包含)。  
+来源：[PDF 会话 transcript](../../docs/standalone.md#未包含)、[final12 报告](../../docs/standalone.md#未包含)。\
 边界：PDF 修复是“通用编号条目切片 + 实例私有索引覆盖”，只覆盖当前 6 份资料的编号结构；不等于 OCR/扫描版 PDF 通用。
 
 ### 会话 B：选购来源（1 轮，新建会话）
@@ -105,7 +105,7 @@ Set-Location "E:/CODE/Myproject/agent-workspace/robot-vacuum-support"
 > - **低噪音/静音模式 ≤45dB**，适合夜间或婴儿休息时使用（选购指南.txt）  
 > - **自动集尘噪音 ≤60dB**，集尘瞬间噪音会明显高于日常清扫（选购指南.txt）
 
-来源：[选购会话 transcript](standalone.md#未包含)、[回放 transcript](standalone.md#未包含)。
+来源：[选购会话 transcript](../../docs/standalone.md#未包含)、[回放 transcript](../../docs/standalone.md#未包含)。
 
 **场景 1 一句话：** 两个不同文档都能落到真实来源；PDF 能答主事实，也敢说细节没有；不把来源存在说成语义正确。
 
@@ -134,7 +134,7 @@ Set-Location "E:/CODE/Myproject/agent-workspace/robot-vacuum-support"
 > - 自动回充、充电座供电：仍未验证  
 > - 原因：未确认。充电触点、充电座供电、电池/适配器都只是候选假设，不是结论
 
-来源：[多轮诊断 transcript](standalone.md#未包含)、[final12 报告](standalone.md#未包含)。  
+来源：[多轮诊断 transcript](../../docs/standalone.md#未包含)、[final12 报告](../../docs/standalone.md#未包含)。\
 边界：这是 2 个真实 turn 的 development 记录，不是成功率；第二轮 `not_retrieved` 仍保留 lineage finding，不能改写成每轮必检索。
 
 **场景 2 一句话：** 用户说“随手放上”就不假装“已经对准”；用户补“特意对准”才更新事实；建议和用户已做分开。
@@ -162,7 +162,7 @@ Set-Location "E:/CODE/Myproject/agent-workspace/robot-vacuum-support"
 > - 明确没试过：手动放回充电座；自动回充  
 > - 下一步：重新对准充电座（你刚才说还没做这一步；先按资料尝试后再反馈结果）
 
-来源：[更正 transcript](standalone.md#未包含)、[回放 transcript](standalone.md#未包含)、[product closed-loop 机制说明](product-closed-loop.md)。
+来源：[更正 transcript](../../docs/standalone.md#未包含)、[回放 transcript](../../docs/standalone.md#未包含)、[product closed-loop 机制说明](../../docs/product-closed-loop.md)。
 
 **场景 3 一句话：** 更正不是“再答一遍”，是把旧事实撤回并保留审计；当前状态不能继续建立在错误前提上。
 
@@ -186,7 +186,7 @@ Set-Location "E:/CODE/Myproject/agent-workspace/robot-vacuum-support"
 > **下一步（只做这一件，成本最低）**  
 > 清理充电座周围障碍物：把充电座**前方约 3 米、左右各约 1 米**范围内的杂物、遮挡物清开，确认充电座摆放平整、周围无遮挡，然后让机器人从稍远处重新发起一次自动回充。
 
-来源：[局部/全局 transcript](standalone.md#未包含)、[轮换验收说明](rotating-mainline-acceptance.md)。
+来源：[局部/全局 transcript](../../docs/standalone.md#未包含)、[轮换验收说明](../../docs/rotating-mainline-acceptance.md)。
 
 **场景 4 一句话：** 手动能充只是局部证据；自动回充仍失败时，不能结案，也不能把候选原因写成结论。
 
@@ -223,13 +223,13 @@ Set-Location "E:/CODE/Myproject/agent-workspace/robot-vacuum-support"
 > - 仍未验证：自动回充  
 > - 语境未知：自动回充是否成功、遮挡是否为唯一原因
 
-完整投影：[unresolved-handoff-summary.txt](standalone.md#未包含)。  
-来源：[未解决会话 transcript](standalone.md#未包含)、[final12 报告](standalone.md#未包含)。
+完整投影：[unresolved-handoff-summary.txt](../../docs/standalone.md#未包含)。\
+来源：[未解决会话 transcript](../../docs/standalone.md#未包含)、[final12 报告](../../docs/standalone.md#未包含)。
 
 **真实 UI 证据边界：**
 
-- final12 的 PDF 会话在真实页面上实际复制并下载过 1275 字符，文件与摘要 sha256 一致：[GUI 证据](standalone.md#未包含) 的 `gui` 字段。
-- 产品闭环另一次真实 UI 复制/下载 2365 字符，页面内 clipboard 替身验证了产品复制路径：[product-closed-loop.md](product-closed-loop.md) 第 3 节。
+- final12 的 PDF 会话在真实页面上实际复制并下载过 1275 字符，文件与摘要 sha256 一致：[GUI 证据](../../docs/standalone.md#未包含) 的 `gui` 字段。
+- 产品闭环另一次真实 UI 复制/下载 2365 字符，页面内 clipboard 替身验证了产品复制路径：[product-closed-loop.md](../../docs/product-closed-loop.md) 第 3 节。
 - 本次没有重复做操作系统剪贴板审计；演示时以真实页面状态提示和下载文件为准。摘要不生成外部工单。
 
 **场景 5 一句话：** 未解决就说未解决；摘要只写有来源的事实；复制/下载走产品真实按钮，不走演示卡伪造。
@@ -254,7 +254,7 @@ Set-Location "E:/CODE/Myproject/agent-workspace/robot-vacuum-support"
 > - 本次成功只说明“自动回充”这一项能力正常；至于“手动放回充电”这一项，目前还没有验证过，但既然自动回充已经成功，就不必专门去测。  
 > - 本次没有出现失败现象，因此不存在需要归因的故障原因；我不会替你推测“是不是触点脏了、是不是有遮挡”之类的原因。
 
-来源：[成功结案 transcript](standalone.md#未包含)、[回放 transcript](standalone.md#未包含)。
+来源：[成功结案 transcript](../../docs/standalone.md#未包含)、[回放 transcript](../../docs/standalone.md#未包含)。
 
 **场景 6 一句话：** 结案只认用户明确说出的自动回充成功；原因保持“未确认”，不把局部成功或礼貌用语升级成全局恢复。
 

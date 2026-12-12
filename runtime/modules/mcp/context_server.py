@@ -12,6 +12,11 @@
 
 所有工具返回 JSON 字符串；错误返回 ``{"ok": false, "code": ..., "error": ...}``。
 ``context`` 和 ``find`` 都是只读的，不会写 spec、不会调用模型。
+
+ContextService 属于可选能力：真正的 ``modules.workspace`` 在工具被调用时才
+导入。发布产物里缺这个 tracked 模块是可预期状态，此时两个工具返回
+``code="context_backend_unavailable"`` 的结构化诊断，不返回空结果或平台替身。
+其他缺失依赖（例如 workspace 内部 import 的第三方包）仍按真实异常结构化返回。
 """
 from __future__ import annotations
 
@@ -21,14 +26,44 @@ from typing import Any
 import json
 from mcp.server.fastmcp import FastMCP
 
-from modules.workspace.service import ContextService
-
 mcp = FastMCP("context")
+
+#: 只有这两个可预期的 workspace 缺失才映射为固定 unavailable 诊断。
+#: 其他 ``ModuleNotFoundError``（包括 workspace 内部依赖）必须原样上抛。
+_EXPECTED_MISSING_WORKSPACE_MODULES = frozenset(
+    {"modules.workspace", "modules.workspace.service"}
+)
+
+
+class _ContextBackendUnavailable(RuntimeError):
+    """可选 context 后端未随产物发布时的固定结构化诊断。"""
+
+    code = "context_backend_unavailable"
+
+    def __init__(self, missing_module: str) -> None:
+        self.missing_module = missing_module
+        self.extra = {"missing_module": missing_module}
+        super().__init__(
+            "context backend unavailable: optional module "
+            f"{missing_module!r} is not installed"
+        )
+
+
+def _load_context_service() -> type:
+    """延迟导入真实 ContextService；expected absence 才转成固定诊断。"""
+    try:
+        from modules.workspace.service import ContextService
+    except ModuleNotFoundError as exc:
+        missing = exc.name or ""
+        if missing not in _EXPECTED_MISSING_WORKSPACE_MODULES:
+            raise
+        raise _ContextBackendUnavailable(missing) from exc
+    return ContextService
 
 
 @lru_cache(maxsize=1)
-def _service() -> ContextService:
-    return ContextService()
+def _service() -> Any:
+    return _load_context_service()()
 
 
 def _dumps(payload: dict[str, Any]) -> str:
@@ -62,6 +97,8 @@ def context(
     width=0 只返回 focus；depth=0 只返回目标表层。scene 的 target 形如
     ``scene://<scenario>/node/<node>``；library 的 target 形如
     ``ah://tool/search_notes``。target=selection 时需显式给 selection URI。
+
+    若可选 context 后端未发布，返回 ``code="context_backend_unavailable"``。
     """
     try:
         return _dumps(_service().context(
@@ -89,6 +126,8 @@ def find(
     """发现候选：scene 需要 scenario；library 可选 kind。
 
     返回的是候选摘要，不带感受野；选中候选后再调 ``context``。
+
+    若可选 context 后端未发布，返回 ``code="context_backend_unavailable"``。
     """
     try:
         return _dumps(_service().find(

@@ -21,7 +21,7 @@ if str(ROOT) not in sys.path:
 
 from inspect_ai.log import read_eval_log  # noqa: E402
 
-from core.evaluation.gate import gate_logs  # noqa: E402
+from modules.evaluation.gate import gate_logs  # noqa: E402
 from modules.diagnosis.diff import diff_reports  # noqa: E402
 from modules.diagnosis.repair import (  # noqa: E402
     apply_remedies,

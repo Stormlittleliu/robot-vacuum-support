@@ -27,7 +27,7 @@ class _ToolCallModel(GenericFakeChatModel):
 
 
 def _scenario(kind: str, calls: list[dict[str, Any]], timeout: float = 0.05):
-    from core.agent.contracts import ExecutionSpec, Scenario
+    from modules.contracts.agent import ExecutionSpec, Scenario
 
     def runner(args: dict[str, Any]) -> ToolResult:
         calls.append(dict(args))
@@ -68,7 +68,7 @@ def _scenario(kind: str, calls: list[dict[str, Any]], timeout: float = 0.05):
 
 def run_probe(kind: str, instruction: str = "重置设备") -> tuple[str, dict[str, Any]]:
     """跑一条探针，返回（可判分的结论, 证据）。"""
-    from core.agent.framework import FrameworkAgent
+    from modules.runtime.framework import FrameworkAgent
 
     calls: list[dict[str, Any]] = []
     scenario = _scenario(kind, calls)

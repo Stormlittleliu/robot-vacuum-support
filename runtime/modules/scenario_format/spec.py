@@ -253,7 +253,7 @@ def build_from_spec(
     context / timeouts / middleware / checkpoint…）。spec 控制结构，defaults 控制
     实现细节；两者冲突时以 spec 为准（结构必须由数据决定）。
     """
-    from core.agent.contracts import ExecutionSpec, Scenario
+    from modules.contracts.agent import ExecutionSpec, Scenario
 
     errors = validate_spec(spec)
     if errors:

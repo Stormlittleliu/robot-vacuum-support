@@ -230,7 +230,7 @@ class _Unused:
 
 @lru_cache(maxsize=None)
 def _workspace_tools() -> tuple:
-    from modules.runtime.office_tools import build_office_tools
+    from modules.tools.office import build_office_tools
 
     return tuple(build_office_tools(_Unused(), _Unused()))
 
@@ -294,7 +294,7 @@ def _workspace_records() -> list[_ToolRecord]:
     return [
         _record_from_tool(
             tool,
-            source="modules.runtime.office_tools",
+            source="modules.tools.office",
             tags=("办公", "笔记") + _OFFICE_TAGS.get(tool.name, ()),
         )
         for tool in _workspace_tools()

@@ -18,8 +18,15 @@
 #                               for model-free liveness.  Recognized keys:
 #                               DEEPSEEK_API_KEY, DASHSCOPE_API_KEY,
 #                               AH_VISION_ENABLED, AH_VISION_MODEL,
-#                               RVS_KNOWLEDGE_DSN.  Never put credential
-#                               values in this compose file or its comments.
+#                               RVS_ATTACHMENT_DSN, RVS_KNOWLEDGE_DSN.
+#                               RVS_ATTACHMENT_DSN names the independent
+#                               attachment store (generic image capability
+#                               needs it and enable AH_VISION_ENABLED);
+#                               RVS_KNOWLEDGE_DSN remains the legacy combined
+#                               procedure/media store and is still honored
+#                               when the attachment DSN is unset.  Never put
+#                               credential values in this compose file or its
+#                               comments.
 #   RVS_DATA_VOLUME             explicit persistent volume name for /data
 #   RVS_ADMIN_TOKEN             admin bearer token
 #   RVS_ACCESS_TOKEN            user bearer token

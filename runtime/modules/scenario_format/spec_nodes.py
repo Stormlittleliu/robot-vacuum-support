@@ -824,7 +824,7 @@ def llm_text(
     **_,
 ) -> dict[str, Any]:
     """渲染 prompt → 调模型 → 按 ``save_to`` 写回。"""
-    from core.llm.port import port_for
+    from modules.contracts.model import port_for
 
     port = port_for(scenario)
     if port is None:
@@ -897,7 +897,7 @@ def llm_answer(
     **_,
 ) -> dict[str, Any]:
     """用问题 + 工具结果生成回答，写进 ``answer``。"""
-    from core.llm.port import port_for
+    from modules.contracts.model import port_for
 
     port = port_for(scenario)
     if port is None:
@@ -981,7 +981,7 @@ def fallback_answer(
             ),
         }
 
-    from core.llm.port import port_for
+    from modules.contracts.model import port_for
 
     port = port_for(scenario)
     if port is None:

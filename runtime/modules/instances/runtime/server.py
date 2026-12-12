@@ -31,6 +31,8 @@ from fastapi.responses import (
 )
 from pydantic import BaseModel, ConfigDict, Field
 
+from modules.business.protocol import VisualTurn
+
 try:
     from .security import (
         ACCESS_TOKEN_ENV,
@@ -201,6 +203,53 @@ def _business_pack_info() -> dict[str, Any]:
         "ui": dict(manifest.ui),
         "capabilities": dict(manifest.capabilities),
     }
+
+def _visual_dialog_declared() -> bool:
+    """Whether the loaded pack opts into the typed visual-dialog surface.
+
+    The manifest capability is the switch: a pack that also happens to expose
+    similarly named methods must not change behaviour without declaring it.
+    An absent loaded pack/manifest is the historical "generic" mode, where the
+    optional hooks are the only signal available.
+    """
+    loaded = _BUSINESS_PACK
+    if loaded is None:
+        return True
+    manifest = getattr(loaded, "manifest", None)
+    if manifest is None:
+        return True
+    capability = getattr(manifest, "capability", None)
+    if callable(capability):
+        try:
+            return bool(capability("visual_dialog"))
+        except Exception:  # noqa: BLE001 - malformed pack metadata
+            return False
+    capabilities = getattr(manifest, "capabilities", None)
+    return bool(
+        isinstance(capabilities, dict)
+        and capabilities.get("visual_dialog")
+    )
+
+
+class _LazyProcedureLookup:
+    """Procedure lookup that opens the knowledge store on first real use.
+
+    Typed/legacy guided turns may not need a procedure at all (for example an
+    upload request or a model-confirmation branch).  Holding the opener here
+    keeps that decision with the pack while still caching the handle for later
+    media/source resolution in the same turn.
+    """
+
+    def __init__(self, opener: Any) -> None:
+        self._opener = opener
+        self.store: Any = None
+
+    def __call__(self, model_key: str, procedure_key: str) -> Any:
+        if self.store is None:
+            self.store = self._opener()
+        lookup = image_dialog.procedure_lookup(self.store)
+        return lookup(model_key, procedure_key)
+
 
 try:
     from core.observability.turn_usage import TurnUsage
@@ -763,10 +812,12 @@ def create_app(config) -> FastAPI:
     app.state.metrics = metrics
     app.state.audit = audit
     app.state.business_pack = _BUSINESS_PACK
-    # Image uploads live in the independent knowledge store and are optional:
-    # the handle is created lazily from RVS_KNOWLEDGE_DSN on first use, so a
-    # deployment without it keeps starting and reports 503 only for image turns.
+    # Attachments and business knowledge are logically separate handles even
+    # when a legacy deployment points both at the same database.  Each handle
+    # is created lazily from its own DSN (RVS_ATTACHMENT_DSN /
+    # RVS_KNOWLEDGE_DSN), so startup never touches either database.
     app.state.knowledge = None
+    app.state.attachments = None
     # M4.2: application-level ban for repeated credential failures.  Disabled
     # when no token is configured (local/test mode), tunable through
     # RVS_AUTH_FAIL_LIMIT/WINDOW/BAN, state owned by this app instance only.
@@ -2225,9 +2276,64 @@ def create_app(config) -> FastAPI:
             _map_handoff_exception(exc)
 
     # ------------------------------------------------------------ image guide
+    def _attachment_dsn_configured() -> bool:
+        """Whether the deployment explicitly opted into the attachment store."""
+        return bool(
+            str(os.getenv(image_dialog.ATTACHMENT_DSN_ENV, "") or "").strip()
+        )
+
+    def _open_attachment_store() -> Any:
+        try:
+            return image_dialog.open_attachment_store()
+        except image_dialog.ImageDialogError as exc:
+            # No explicit attachment DSN means the deployment is still on the
+            # legacy knowledge dependency; keep its established HTTP code.
+            if (
+                exc.code == "attachment_store_not_configured"
+                and not _attachment_dsn_configured()
+            ):
+                return image_dialog.open_knowledge_store()
+            raise
+
+    def _attachment_store():
+        """Lazily hold the independent session-attachment handle.
+
+        An explicit ``RVS_ATTACHMENT_DSN`` is authoritative and must never
+        silently fall back to the legacy knowledge handle: if the configured
+        attachment database is unavailable the request fails closed.  Without
+        that opt-in, an already-injected handle (tests/legacy deployments) is
+        reused so existing monkeypatched stores keep working.
+        """
+        explicit = _attachment_dsn_configured()
+        held = getattr(app.state, "attachments", None)
+        if held is None:
+            held = getattr(app.state, "attachment_store", None)
+        if explicit:
+            if held is not None:
+                return held
+            held = _open_attachment_store()
+            app.state.attachments = held
+            return held
+        if held is not None:
+            return held
+        legacy = getattr(app.state, "knowledge", None)
+        if legacy is not None:
+            return legacy
+        held = _open_attachment_store()
+        app.state.attachments = held
+        return held
+
     def _knowledge_store():
-        """Lazily create the process-wide knowledge-store handle."""
+        """Lazily create the process-wide procedure/media-store handle."""
+        explicit = str(os.getenv(image_dialog.KNOWLEDGE_DSN_ENV, "") or "").strip()
         held = getattr(app.state, "knowledge", None)
+        if explicit:
+            if held is not None and getattr(app.state, "_knowledge_explicit", None):
+                return held
+            held = image_dialog.open_knowledge_store()
+            app.state.knowledge = held
+            app.state._knowledge_explicit = True
+            return held
         if held is not None:
             return held
         held = image_dialog.open_knowledge_store()
@@ -2237,19 +2343,44 @@ def create_app(config) -> FastAPI:
     def _image_hook():
         return image_dialog.guide_hook(_PACK_IMPL)
 
+    def _typed_visual_hook():
+        return image_dialog.typed_scene_hook(_PACK_IMPL)
+
+    def _typed_visual_enabled() -> bool:
+        """Manifest-gated typed visual routing (legacy packs stay unchanged)."""
+        if _typed_visual_hook() is None:
+            return False
+        return _visual_dialog_declared()
+
+    def _visual_surface_configured() -> bool:
+        """Whether any visual surface can serve an attachment.
+
+        A business guide (legacy or typed) is optional.  The independent
+        generic image platform capability is usable on its own as soon as the
+        deployment explicitly names ``RVS_ATTACHMENT_DSN``; the vision opt-in
+        is still checked separately by :func:`_require_image_guide`.
+        """
+        return (
+            _image_hook() is not None
+            or _typed_visual_enabled()
+            or _attachment_dsn_configured()
+        )
+
     def _image_guide_configured() -> bool:
-        """Whether a *text* turn should be offered to the visual pack.
+        """Whether a *text* turn should be offered to the business visual guide.
 
         An attachment always takes the explicit image path (and is validated
-        before reservation).  Text is intercepted only when the pack hook and
-        the vision opt-in are both configured; otherwise the ordinary worker
-        path is untouched.
+        before reservation).  Text is intercepted only when a business visual
+        guide (legacy or typed) and the vision opt-in are configured; the
+        independent generic attachment capability does not claim text turns.
         """
-        return _image_hook() is not None and image_dialog.vision_enabled()
+        return (
+            _image_hook() is not None or _typed_visual_enabled()
+        ) and image_dialog.vision_enabled()
 
     def _require_image_guide(*, vision: bool) -> Any:
         """Fail closed when the pack/vision/store capability is not configured."""
-        if _image_hook() is None:
+        if not _visual_surface_configured():
             _error(503, "image_guide_unavailable", "当前业务包不支持图片引导")
         if vision and not image_dialog.vision_enabled():
             _error(
@@ -2257,7 +2388,7 @@ def create_app(config) -> FastAPI:
                 "vision_not_configured",
                 "视觉能力未配置（需要 AH_VISION_ENABLED=1）",
             )
-        return _knowledge_store()
+        return _attachment_store()
 
     def _reject_image_during_handoff(
         session_id: str, attachment_ids: list[str]
@@ -2317,7 +2448,21 @@ def create_app(config) -> FastAPI:
         result: dict[str, Any],
         updates: queue.Queue,
     ) -> None:
-        images = image_dialog.assistant_media_descriptors(knowledge, result)
+        # A generic reply usually has no business media/source at all.  Do not
+        # open the procedure/media store merely to persist it; resolve media
+        # only when the validated pack result actually names one.
+        images: list[dict[str, Any]] = []
+        if result.get("media_id") not in (None, ""):
+            media_store = knowledge
+            if media_store is None:
+                try:
+                    media_store = _knowledge_store()
+                except Exception:  # noqa: BLE001 - answer still stands without media
+                    media_store = None
+            if media_store is not None:
+                images = image_dialog.assistant_media_descriptors(
+                    media_store, result
+                )
         source_url = result.get("source_url")
         source_page = result.get("source_page")
         # Only the evidence fields validated by ``run_visual_turn`` cross the
@@ -2384,31 +2529,49 @@ def create_app(config) -> FastAPI:
     ) -> bool:
         """Run the pack for one run turn; return False only for unaffiliated text.
 
-        Text-only turns never call the vision observer.  A scene-aware text
-        turn that falls through to the ordinary worker persists its user row
-        first, so conversation memory and the next scene decision both see the
-        topic switch.  A legacy pack without a scene hook keeps the old
-        unaffiliated fallback behaviour.  A turn with an attachment always ends
+        Typed packs select their visual route exactly once, before any
+        procedure/knowledge access.  The generic attachment branch only needs
+        the independent attachment handle; a guided branch gets a lazy lookup
+        that opens the knowledge store on the first real query.  Legacy packs
+        without the typed hooks keep the historical ``classify_scene`` /
+        ``guide_image_turn`` sequence.  A turn with an attachment always ends
         explicitly: either an answer or a typed error.
         """
         ids = [str(item) for item in (body.get("attachment_ids") or [])]
         prompt = str(body.get("prompt") or "").strip()
-        records: list[dict[str, Any]] = []
-        if ids:
-            knowledge = _knowledge_store()
-            records = image_dialog.load_attachment_records(
-                knowledge, session_id, ids
-            )
-        else:
-            try:
-                knowledge = _knowledge_store()
-            except image_dialog.ImageDialogError:
-                # A pack configured for text without a usable knowledge store
-                # must not break the ordinary text path.
-                return False
         # Scene routing needs assistant actions (a pending retake request);
         # the ordinary model history remains action-free.
         history = store.scene_history(session_id)
+
+        typed = _typed_visual_enabled()
+        typed_turn = None
+        typed_route = None
+        if typed:
+            typed_turn = VisualTurn(
+                prompt=prompt,
+                history=history,
+                has_image=bool(ids),
+            )
+            typed_route = image_dialog.select_typed_scene(
+                pack=_PACK_IMPL,
+                turn=typed_turn,
+            )
+
+        records: list[dict[str, Any]] = []
+        if ids:
+            attachments_store = _attachment_store()
+            records = image_dialog.load_attachment_records(
+                attachments_store, session_id, ids
+            )
+        elif not typed:
+            try:
+                _knowledge_store()
+            except image_dialog.ImageDialogError:
+                # A legacy text pack without a usable knowledge store must not
+                # break the ordinary text path.  Typed text routing happens
+                # before this check and keeps the store lazy.
+                return False
+
         attachments = [
             image_dialog.session_image_descriptor(
                 session_id, record["id"], record["mime_type"]
@@ -2428,45 +2591,93 @@ def create_app(config) -> FastAPI:
                 attachments=attachments,
                 author={"kind": "user", "display_name": "用户"},
             )
-        route = image_dialog.select_scene(
-            pack=_PACK_IMPL,
-            prompt=prompt,
-            history=history,
-            has_image=bool(records),
-        )
+
+        lookup_holder: _LazyProcedureLookup | None = None
         result: dict[str, Any] | None = None
-        if route is not None and route["scene"] == "generic":
-            if records:
-                # Ordinary image: separate generic multimodal adapter, no
-                # side-brush observer/schema and no T4 rule.
+        branch_configured = True
+
+        if typed:
+            branch_configured = typed_route is not None
+            if typed_route is None:
+                result = None
+            elif typed_route.kind == "generic":
+                if records:
+                    # Ordinary image: separate generic multimodal adapter, no
+                    # business observer/schema and no specialist rule.  The
+                    # attachment handle is the only store needed here.
+                    result = image_dialog.run_generic_image_turn(
+                        records=records,
+                        prompt=prompt,
+                    )
+                else:
+                    _persist_scene_fallback_user(session_id, prompt)
+                    return False
+            elif typed_route.kind == "request_image":
+                result = image_dialog.generic_attachment_request_payload()
+            else:
+                lookup_holder = _LazyProcedureLookup(_knowledge_store)
+
+                def _typed_call() -> dict[str, Any] | None:
+                    return image_dialog.run_typed_visual_turn(
+                        pack=_PACK_IMPL,
+                        turn=typed_turn,
+                        route=typed_route,
+                        records=records,
+                        lookup=lookup_holder,
+                    )
+
+                if latency is not None:
+                    with latency.span("server.image_guide", action="run"):
+                        result = _typed_call()
+                else:
+                    result = _typed_call()
+        else:
+            route = image_dialog.select_scene(
+                pack=_PACK_IMPL,
+                prompt=prompt,
+                history=history,
+                has_image=bool(records),
+            )
+            branch_configured = route is not None
+            if route is not None and route["scene"] == "generic":
+                if records:
+                    result = image_dialog.run_generic_image_turn(
+                        records=records,
+                        prompt=prompt,
+                    )
+                elif route.get("needs_attachment"):
+                    result = image_dialog.generic_attachment_request_payload()
+                else:
+                    _persist_scene_fallback_user(session_id, prompt)
+                    return False
+            elif route is None and _image_hook() is None:
+                # No business visual guide at all: the independent generic
+                # image platform capability owns attached turns.  Text keeps
+                # the ordinary worker path and opens no procedure store.
+                if not records:
+                    return False
                 result = image_dialog.run_generic_image_turn(
                     records=records,
                     prompt=prompt,
                 )
-            elif route.get("needs_attachment"):
-                result = image_dialog.generic_attachment_request_payload()
             else:
-                _persist_scene_fallback_user(session_id, prompt)
-                return False
-        else:
-            lookup = image_dialog.procedure_lookup(knowledge)
-            if latency is not None:
-                with latency.span("server.image_guide", action="run"):
-                    result = image_dialog.run_visual_turn(
+                lookup_holder = _LazyProcedureLookup(_knowledge_store)
+
+                def _legacy_call() -> dict[str, Any] | None:
+                    return image_dialog.run_visual_turn(
                         pack=_PACK_IMPL,
                         records=records,
                         prompt=prompt,
                         history=history,
-                        lookup=lookup,
+                        lookup=lookup_holder,
                     )
-            else:
-                result = image_dialog.run_visual_turn(
-                    pack=_PACK_IMPL,
-                    records=records,
-                    prompt=prompt,
-                    history=history,
-                    lookup=lookup,
-                )
+
+                if latency is not None:
+                    with latency.span("server.image_guide", action="run"):
+                        result = _legacy_call()
+                else:
+                    result = _legacy_call()
+
         if result is None:
             if records:
                 raise image_dialog.ImageDialogError(
@@ -2474,7 +2685,7 @@ def create_app(config) -> FastAPI:
                     "image_guide_unaffiliated",
                     "这张图片没有匹配的图片引导流程",
                 )
-            if route is not None:
+            if branch_configured:
                 _persist_scene_fallback_user(session_id, prompt)
             return False
         if not records:
@@ -2484,6 +2695,7 @@ def create_app(config) -> FastAPI:
                 prompt,
                 author={"kind": "user", "display_name": "用户"},
             )
+        knowledge = lookup_holder.store if lookup_holder is not None else None
         _persist_image_answer(session_id, knowledge, result, updates)
         return True
 
@@ -2651,7 +2863,7 @@ def create_app(config) -> FastAPI:
     def upload_session_image(session_id: str, file: UploadFile = File(...)):
         try:
             store.get(session_id)
-            knowledge = _require_image_guide(vision=True)
+            attachments_store = _require_image_guide(vision=True)
         except Exception as exc:  # noqa: BLE001
             _map_exception(exc)
         data = file.file.read(image_dialog.MAX_IMAGE_BYTES + 1)
@@ -2661,7 +2873,7 @@ def create_app(config) -> FastAPI:
             normalised, mime_type = image_dialog.normalize_image(data)
             image_id = image_dialog.new_image_id()
             image_dialog.put_session_image(
-                knowledge, session_id, image_id, mime_type, normalised
+                attachments_store, session_id, image_id, mime_type, normalised
             )
         except Exception as exc:  # noqa: BLE001
             _map_exception(exc)
@@ -2683,9 +2895,9 @@ def create_app(config) -> FastAPI:
     def get_session_image(session_id: str, image_id: str):
         try:
             store.get(session_id)
-            knowledge = _knowledge_store()
+            attachments_store = _attachment_store()
             record = image_dialog.load_attachment_records(
-                knowledge, session_id, [image_id]
+                attachments_store, session_id, [image_id]
             )[0]
         except Exception as exc:  # noqa: BLE001
             _map_exception(exc)

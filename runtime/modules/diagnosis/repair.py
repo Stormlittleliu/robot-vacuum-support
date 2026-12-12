@@ -217,8 +217,8 @@ def verify_repair(
     scenario: str = "",
 ) -> list[dict[str, Any]]:
     """用修复后的 spec 复跑原失败任务：修复是否有效由结果回答。"""
-    from core.evaluation.run import WorkflowRunner
-    from core.evaluation.tasks import check_answer
+    from modules.evaluation.run import WorkflowRunner
+    from modules.evaluation.tasks import check_answer
     from core.scenarios.spec import ScenarioSpec
 
     spec = ScenarioSpec.model_validate(draft)

@@ -203,7 +203,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.probes:
-        from core.evaluation.probes import run_probes
+        from modules.evaluation.probes import run_probes
 
         logs = run_probes(args.log_dir)
         for log in logs:

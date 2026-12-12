@@ -35,8 +35,16 @@ for _path in (ROOT / "runtime", ROOT):
 from fastapi.testclient import TestClient  # noqa: E402
 
 from business.robot_vacuum_visual import plugin as visual_plugin  # noqa: E402
+from business.robot_vacuum_visual.observation import (  # noqa: E402
+    ObservationSkillError,
+)
 from business.robot_vacuum_visual.plugin import RobotVacuumVisualPack  # noqa: E402
 from core.llm.vision import VisionUnavailable  # noqa: E402
+from modules.business.protocol import (  # noqa: E402
+    ObservationProfile,
+    VisualRoute,
+    VisualTurn,
+)
 from modules.instances.runtime import image_dialog, server  # noqa: E402
 from modules.instances.runtime.store import SessionStore  # noqa: E402
 
@@ -163,6 +171,52 @@ class FakePack:
         if self.error is not None:
             raise self.error
         return self.result
+
+
+# A second, deliberately non-side-brush scene proves the typed platform route
+# only forwards the pack's opaque id and exact profile.
+SECOND_SCENE_ID = "opaque-secondary-scene"
+SECOND_PROFILE = ObservationProfile(
+    focus="second opaque scene: inspect the dust-bin seal",
+    fields={
+        "visibility": ("clear", "unclear"),
+        "seal": ("intact", "torn", "unknown"),
+    },
+    fallback={"visibility": "unclear", "seal": "unknown"},
+)
+
+SECOND_SCENE_ANSWER = "第二场景：密封圈看起来破损，请更换。"
+SECOND_SCENE_ACTION = "replace_bin_seal"
+
+
+class TypedFakePack:
+    """Minimal typed pack with no legacy ``classify_scene``/``guide_image_turn``."""
+
+    def __init__(self) -> None:
+        self.select_calls: list[VisualTurn] = []
+        self.guide_calls: list[dict] = []
+
+    def select_visual_route(self, turn: VisualTurn) -> VisualRoute:
+        self.select_calls.append(turn)
+        return VisualRoute(
+            kind="guided",
+            scene_id=SECOND_SCENE_ID,
+            observation_profile=SECOND_PROFILE,
+        )
+
+    def guide_visual_turn(self, *, scene_id, turn, observation, lookup):
+        self.guide_calls.append(
+            {
+                "scene_id": scene_id,
+                "turn": turn,
+                "observation": observation,
+            }
+        )
+        lookup("second-model", "second-procedure")
+        return {
+            "answer": SECOND_SCENE_ANSWER,
+            "action": SECOND_SCENE_ACTION,
+        }
 
 
 class FakeConfig:
@@ -905,6 +959,243 @@ def test_generic_photo_request_without_attachment_asks_upload(
         ("user", prompt),
         ("assistant", answer["answer"]),
     ]
+
+
+def test_generic_capability_without_business_guide_uses_independent_store(
+    app_client, monkeypatch
+):
+    """Unit/component contract: RVS_ATTACHMENT_DSN + vision is sufficient.
+
+    No typed or legacy pack guide is installed.  The provider and store are
+    local doubles; this test never calls a live provider, database, Git or a
+    deployment.
+    """
+    client = app_client.client
+    monkeypatch.setenv("RVS_ATTACHMENT_DSN", "postgresql://attachment.invalid/rvs")
+    monkeypatch.delenv("RVS_KNOWLEDGE_DSN", raising=False)
+    monkeypatch.setattr(server, "_PACK_IMPL", None)
+    monkeypatch.setattr(server, "_BUSINESS_PACK", None)
+    monkeypatch.setattr(
+        image_dialog, "open_attachment_store", lambda: app_client.knowledge
+    )
+
+    def fail_procedure_open(*args, **kwargs):
+        raise AssertionError("generic attachment turn must not open a procedure DB")
+
+    monkeypatch.setattr(image_dialog, "open_knowledge_store", fail_procedure_open)
+    procedure_calls: list[tuple[str, str]] = []
+
+    def find_procedure(model_key, procedure_key):
+        procedure_calls.append((str(model_key), str(procedure_key)))
+        raise AssertionError("generic attachment turn must not query procedures")
+
+    monkeypatch.setattr(app_client.knowledge, "find_procedure", find_procedure)
+
+    def fail_observer(*args, **kwargs):
+        raise AssertionError("generic image must not run a specialist observer")
+
+    monkeypatch.setattr(image_dialog, "observe_image", fail_observer)
+    monkeypatch.setattr(image_dialog, "observe_profile", fail_observer)
+
+    provider_calls: list[tuple[bytes, str, str]] = []
+
+    def fake_provider(data, mime_type, *, prompt):
+        provider_calls.append((bytes(data), mime_type, prompt))
+        return "独立附件存储的通用回答。"
+
+    monkeypatch.setattr(image_dialog, "answer_generic_image", fake_provider)
+
+    session_id = _create_session(client)
+    descriptor = _upload(client, session_id)
+    fetched = client.get(f"/api/sessions/{session_id}/images/{descriptor['id']}")
+    assert fetched.status_code == 200
+
+    prompt = "这张照片里是什么？"
+    response = client.post(
+        f"/api/sessions/{session_id}/messages",
+        json={"prompt": prompt, "attachment_ids": [descriptor["id"]]},
+    )
+    assert response.status_code == 200, response.text
+    answer = next(
+        event for event in _sse_events(response.text) if event["type"] == "answer"
+    )
+    assert answer["action"] == "generic_answer"
+    assert answer["answer"] == "独立附件存储的通用回答。"
+    assert answer["images"] == []
+
+    # The provider received exactly the normalised attachment bytes once; no
+    # procedure lookup or legacy/typed guide ran anywhere on this path.
+    assert provider_calls == [(fetched.content, "image/png", prompt)]
+    assert procedure_calls == []
+    assert app_client.pack.calls == []
+
+    # Auth is enforced before the independent store is touched.
+    unauthenticated = client.post(
+        f"/api/sessions/{session_id}/images",
+        headers={"Authorization": ""},
+        files={"file": ("photo.png", _png(), "image/png")},
+    )
+    assert unauthenticated.status_code == 401
+
+
+def test_legacy_no_hook_without_attachment_dsn_keeps_image_guide_error(
+    app_client, monkeypatch
+):
+    """The generic capability requires the explicit attachment DSN."""
+    client = app_client.client
+    monkeypatch.delenv("RVS_ATTACHMENT_DSN", raising=False)
+    monkeypatch.setenv("RVS_KNOWLEDGE_DSN", "postgresql://legacy.invalid/rvs")
+    monkeypatch.setattr(server, "_PACK_IMPL", None)
+    monkeypatch.setattr(server, "_BUSINESS_PACK", None)
+    session_id = _create_session(client)
+
+    upload = client.post(
+        f"/api/sessions/{session_id}/images",
+        files={"file": ("photo.png", _png(), "image/png")},
+    )
+    assert upload.status_code == 503
+    assert upload.json()["detail"]["code"] == "image_guide_unavailable"
+
+    before_reservations = list(app_client.reservations)
+    message = client.post(
+        f"/api/sessions/{session_id}/messages",
+        json={"prompt": "看看这张", "attachment_ids": ["asset-1"]},
+    )
+    assert message.status_code == 503
+    assert message.json()["detail"]["code"] == "image_guide_unavailable"
+    assert app_client.reservations == before_reservations
+    assert app_client.store.transcript(session_id) == []
+
+
+def test_typed_second_opaque_scene_selects_and_observes_once(
+    app_client, monkeypatch
+):
+    """A non-side-brush typed scene uses the exact pack profile exactly once.
+
+    Unit/component contract only: the pack, procedure lookup and profile
+    observer are local doubles; no live provider/database is touched.
+    """
+    client = app_client.client
+    monkeypatch.delenv("RVS_ATTACHMENT_DSN", raising=False)
+    monkeypatch.delenv("RVS_KNOWLEDGE_DSN", raising=False)
+    typed_pack = TypedFakePack()
+    manifest = SimpleNamespace(capability=lambda name: name == "visual_dialog")
+    monkeypatch.setattr(
+        server, "_BUSINESS_PACK", SimpleNamespace(manifest=manifest)
+    )
+    monkeypatch.setattr(server, "_PACK_IMPL", typed_pack)
+
+    procedure_calls: list[tuple[str, str]] = []
+
+    def find_procedure(model_key, procedure_key):
+        procedure_calls.append((model_key, procedure_key))
+        return {"title": "second procedure", "steps": []}
+
+    monkeypatch.setattr(app_client.knowledge, "find_procedure", find_procedure)
+
+    observation_calls: list[tuple[bytes, str, ObservationProfile]] = []
+
+    def observe(data, mime_type, *, profile):
+        observation_calls.append((bytes(data), mime_type, profile))
+        return {"visibility": "clear", "seal": "torn"}
+
+    monkeypatch.setattr(image_dialog, "observe_profile", observe)
+
+    def fail_legacy(*args, **kwargs):
+        raise AssertionError("typed route must not call the legacy observer")
+
+    monkeypatch.setattr(image_dialog, "observe_image", fail_legacy)
+
+    session_id = _create_session(client)
+    descriptor = _upload(client, session_id)
+    fetched = client.get(f"/api/sessions/{session_id}/images/{descriptor['id']}")
+    assert fetched.status_code == 200
+
+    prompt = "看看这个密封圈"
+    response = client.post(
+        f"/api/sessions/{session_id}/messages",
+        json={"prompt": prompt, "attachment_ids": [descriptor["id"]]},
+    )
+    assert response.status_code == 200, response.text
+    answer = next(
+        event for event in _sse_events(response.text) if event["type"] == "answer"
+    )
+    assert answer["answer"] == SECOND_SCENE_ANSWER
+    assert answer["action"] == SECOND_SCENE_ACTION
+
+    assert len(typed_pack.select_calls) == 1
+    turn = typed_pack.select_calls[0]
+    assert turn.prompt == prompt
+    assert turn.has_image is True
+    assert len(typed_pack.guide_calls) == 1
+    guide = typed_pack.guide_calls[0]
+    assert guide["scene_id"] == SECOND_SCENE_ID
+    assert guide["turn"] is turn
+    assert guide["observation"] == {"visibility": "clear", "seal": "torn"}
+
+    # Exactly one observation with the pack's exact profile: not a platform
+    # default and not a second observation of the same turn.
+    assert len(observation_calls) == 1
+    observed_data, observed_mime, observed_profile = observation_calls[0]
+    assert observed_data == fetched.content
+    assert observed_mime == "image/png"
+    assert observed_profile is SECOND_PROFILE
+    assert dict(observed_profile.fields) == {
+        "visibility": ("clear", "unclear"),
+        "seal": ("intact", "torn", "unknown"),
+    }
+    assert dict(observed_profile.fallback) == {
+        "visibility": "unclear",
+        "seal": "unknown",
+    }
+    assert procedure_calls == [("second-model", "second-procedure")]
+
+
+def test_missing_selected_skill_is_a_controlled_image_guide_error(
+    app_client, monkeypatch
+):
+    """A broken selected skill aborts the typed route before any provider.
+
+    The platform's existing route boundary maps the typed error to
+    ``image_guide_failed``.  It must not fall through to generic vision or
+    answer the side-brush turn from a fabricated profile.
+    """
+    client = app_client.client
+    manifest = SimpleNamespace(capability=lambda name: name == "visual_dialog")
+    monkeypatch.setattr(
+        server, "_BUSINESS_PACK", SimpleNamespace(manifest=manifest)
+    )
+    monkeypatch.setattr(server, "_PACK_IMPL", RobotVacuumVisualPack())
+
+    def missing_profile():
+        raise ObservationSkillError("skill_unavailable")
+
+    monkeypatch.setattr(
+        visual_plugin, "load_side_brush_observation_profile", missing_profile
+    )
+
+    def fail_if_vision_runs(*args, **kwargs):
+        raise AssertionError("no observer/provider may run for a broken skill")
+
+    monkeypatch.setattr(image_dialog, "observe_image", fail_if_vision_runs)
+    monkeypatch.setattr(image_dialog, "observe_profile", fail_if_vision_runs)
+    monkeypatch.setattr(
+        image_dialog, "answer_generic_image", fail_if_vision_runs
+    )
+
+    session_id = _create_session(client)
+    descriptor = _upload(client, session_id)
+    response = client.post(
+        f"/api/sessions/{session_id}/messages",
+        json={"prompt": "边刷缠毛了", "attachment_ids": [descriptor["id"]]},
+    )
+    assert response.status_code == 200, response.text
+    events = _sse_events(response.text)
+    assert [event["type"] for event in events] == ["error", "done"]
+    assert events[0]["code"] == "image_guide_failed"
+    assert events[0]["error"] == "图片引导暂时不可用，请稍后重试"
+    assert all(event["type"] != "answer" for event in events)
+    assert "generic_answer" not in response.text
 
 
 def test_scene_routing_sequence_uses_history_and_generic_worker(

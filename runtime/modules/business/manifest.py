@@ -37,6 +37,7 @@ CAPABILITY_KEYS = (
     "admin_console",
     "tools",
     "rag",
+    "visual_dialog",
 )
 
 

@@ -12,8 +12,12 @@
 """
 from __future__ import annotations
 
+import json
+import re
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Callable, Protocol, runtime_checkable
 
 #: 可选钩子名（capabilities 与之对应；缺失时平台走默认行为）。
@@ -24,7 +28,28 @@ OPTIONAL_HOOKS = (
     "reduce",
     "route",
     "health",
+    "select_visual_route",
+    "guide_visual_turn",
 )
+
+#: Typed visual-dialog route kinds.  ``scene_id`` is opaque to the platform.
+VISUAL_ROUTE_KINDS = ("generic", "request_image", "guided")
+
+#: Stable, path-free opaque scene ids.  The platform never parses this value;
+#: the bound only keeps a misbehaving pack from sending a path, traversal or
+#: unbounded string back through the typed contract.
+VISUAL_SCENE_ID_PATTERN = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}"
+_VISUAL_SCENE_ID_RE = re.compile(VISUAL_SCENE_ID_PATTERN)
+
+#: Hard bounds for pack-declared observation schemas.  They are deliberately
+#: generous for a real prompt yet small enough that one pack cannot smuggle a
+#: huge/ambiguous schema through the shared vision observer.
+MAX_OBSERVATION_FOCUS_LENGTH = 2000
+MAX_OBSERVATION_FIELDS = 16
+MAX_OBSERVATION_FIELD_NAME_LENGTH = 48
+MAX_OBSERVATION_ENUM_VALUES = 16
+MAX_OBSERVATION_ENUM_VALUE_LENGTH = 80
+MAX_OBSERVATION_SCHEMA_LENGTH = 8192
 
 
 @dataclass(frozen=True)
@@ -61,6 +86,230 @@ class ToolSpec:
         }
 
 
+def _freeze_profile_fields(
+    fields: Any,
+) -> Mapping[str, tuple[str, ...]]:
+    if not isinstance(fields, Mapping) or not fields:
+        raise ValueError("ObservationProfile.fields 必须是非空映射")
+    if len(fields) > MAX_OBSERVATION_FIELDS:
+        raise ValueError(
+            "ObservationProfile.fields 数量超过上限 "
+            f"{MAX_OBSERVATION_FIELDS}"
+        )
+    frozen: dict[str, tuple[str, ...]] = {}
+    for name, values in fields.items():
+        if not isinstance(name, str) or not name or name != name.strip():
+            raise ValueError("ObservationProfile.fields 键必须是非空字符串")
+        if len(name) > MAX_OBSERVATION_FIELD_NAME_LENGTH:
+            raise ValueError(
+                f"ObservationProfile.fields 键长度超过上限 "
+                f"{MAX_OBSERVATION_FIELD_NAME_LENGTH}：{name!r}"
+            )
+        if isinstance(values, (str, bytes, bytearray)) or not isinstance(
+            values, Sequence
+        ):
+            raise ValueError("ObservationProfile.fields 值必须是字符串序列")
+        enum_values = tuple(values)
+        if not enum_values:
+            raise ValueError(f"ObservationProfile.fields[{name!r}] 不能为空")
+        if len(enum_values) > MAX_OBSERVATION_ENUM_VALUES:
+            raise ValueError(
+                f"ObservationProfile.fields[{name!r}] 枚举值数量超过上限 "
+                f"{MAX_OBSERVATION_ENUM_VALUES}"
+            )
+        seen: set[str] = set()
+        for value in enum_values:
+            if not isinstance(value, str) or not value or value != value.strip():
+                raise ValueError(
+                    f"ObservationProfile.fields[{name!r}] 枚举值必须是非空字符串"
+                )
+            if len(value) > MAX_OBSERVATION_ENUM_VALUE_LENGTH:
+                raise ValueError(
+                    f"ObservationProfile.fields[{name!r}] 枚举值长度超过上限 "
+                    f"{MAX_OBSERVATION_ENUM_VALUE_LENGTH}：{value!r}"
+                )
+            key = value.lower()
+            if key in seen:
+                raise ValueError(
+                    f"ObservationProfile.fields[{name!r}] 枚举值重复：{value!r}"
+                )
+            seen.add(key)
+        frozen[name] = enum_values
+    return MappingProxyType(frozen)
+
+
+def _compact_profile_length(
+    focus: str,
+    fields: Mapping[str, tuple[str, ...]],
+    fallback: Mapping[str, str],
+) -> int:
+    """Return the canonical compact-JSON length of one observation schema."""
+    payload = {
+        "focus": focus,
+        "fields": {name: list(values) for name, values in fields.items()},
+        "fallback": dict(fallback),
+    }
+    return len(
+        json.dumps(
+            payload,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        )
+    )
+
+
+def _freeze_profile_fallback(
+    fields: Mapping[str, tuple[str, ...]],
+    fallback: Any,
+) -> Mapping[str, str]:
+    if not isinstance(fallback, Mapping):
+        raise ValueError("ObservationProfile.fallback 必须是映射")
+    if set(fallback.keys()) != set(fields.keys()):
+        raise ValueError(
+            "ObservationProfile.fallback 必须与 fields 的键完全一致"
+        )
+    frozen: dict[str, str] = {}
+    for name, values in fields.items():
+        raw = fallback[name]
+        if not isinstance(raw, str):
+            raise ValueError(
+                f"ObservationProfile.fallback[{name!r}] 必须是字符串"
+            )
+        lookup = {value.lower(): value for value in values}
+        selected = lookup.get(raw.strip().lower())
+        if selected is None:
+            raise ValueError(
+                f"ObservationProfile.fallback[{name!r}] 必须是已声明枚举值"
+            )
+        frozen[name] = selected
+    return MappingProxyType(frozen)
+
+
+@dataclass(frozen=True)
+class ObservationProfile:
+    """Pack-declared observation schema.
+
+    The platform only reads ``focus`` / ``fields`` / ``fallback``; field names
+    and enum values are pack-owned.  The schema is bounded in focus length,
+    field count, field-name length, enum count/value length and total compact
+    JSON length.  Both mappings are copied and frozen so a loaded profile
+    cannot drift at runtime.
+    """
+
+    focus: str
+    fields: Mapping[str, tuple[str, ...]]
+    fallback: Mapping[str, str]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.focus, str):
+            raise ValueError("ObservationProfile.focus 必须是字符串")
+        if not self.focus.strip():
+            raise ValueError("ObservationProfile.focus 不能为空")
+        if len(self.focus) > MAX_OBSERVATION_FOCUS_LENGTH:
+            raise ValueError(
+                "ObservationProfile.focus 长度超过上限 "
+                f"{MAX_OBSERVATION_FOCUS_LENGTH}"
+            )
+        frozen_fields = _freeze_profile_fields(self.fields)
+        frozen_fallback = _freeze_profile_fallback(
+            frozen_fields, self.fallback
+        )
+        schema_length = _compact_profile_length(
+            self.focus, frozen_fields, frozen_fallback
+        )
+        if schema_length > MAX_OBSERVATION_SCHEMA_LENGTH:
+            raise ValueError(
+                "ObservationProfile 紧凑 schema 长度超过上限 "
+                f"{MAX_OBSERVATION_SCHEMA_LENGTH}（实际 {schema_length}）"
+            )
+        object.__setattr__(self, "fields", frozen_fields)
+        object.__setattr__(self, "fallback", frozen_fallback)
+
+
+@dataclass(frozen=True)
+class VisualTurn:
+    """One pre-observation turn passed to the optional visual pack hook."""
+
+    prompt: str
+    history: Any
+    has_image: bool
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.prompt, str):
+            raise ValueError("VisualTurn.prompt 必须是字符串")
+        if not isinstance(self.has_image, bool):
+            raise ValueError("VisualTurn.has_image 必须是布尔值")
+
+
+@dataclass(frozen=True)
+class VisualRoute:
+    """Typed route selected before any observer/provider call.
+
+    ``scene_id`` is an opaque pack id; the platform must only pass it back to
+    the same pack's ``guide_visual_turn``.  It is bounded to a stable ASCII
+    identifier (no paths/traversal).  ``observation_profile`` is only valid on
+    ``guided`` routes; ``generic`` and ``request_image`` routes must leave both
+    fields empty.  A guided scene may optionally declare a typed profile.
+    """
+
+    kind: str
+    scene_id: str = ""
+    observation_profile: ObservationProfile | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.kind, str) or self.kind not in VISUAL_ROUTE_KINDS:
+            raise ValueError(
+                f"VisualRoute.kind 必须是 {VISUAL_ROUTE_KINDS} 之一"
+            )
+        if not isinstance(self.scene_id, str):
+            raise ValueError("VisualRoute.scene_id 必须是字符串")
+        if self.observation_profile is not None and not isinstance(
+            self.observation_profile, ObservationProfile
+        ):
+            raise ValueError(
+                "VisualRoute.observation_profile 必须是 ObservationProfile"
+            )
+
+        if self.kind == "guided":
+            if not self.scene_id:
+                raise ValueError("guided VisualRoute 必须提供非空 scene_id")
+            if _VISUAL_SCENE_ID_RE.fullmatch(self.scene_id) is None:
+                raise ValueError(
+                    "guided VisualRoute.scene_id 必须是稳定 ASCII 标识，"
+                    f"匹配 {VISUAL_SCENE_ID_PATTERN}"
+                )
+        else:
+            if self.scene_id:
+                raise ValueError(
+                    f"{self.kind} VisualRoute 不能携带 scene_id"
+                )
+            if self.observation_profile is not None:
+                raise ValueError(
+                    f"{self.kind} VisualRoute 不能携带 observation_profile"
+                )
+
+
+@runtime_checkable
+class VisualPack(Protocol):
+    """Optional typed visual-dialog hooks; ordinary BusinessPack stays valid."""
+
+    pack_id: str
+
+    def select_visual_route(self, turn: VisualTurn) -> VisualRoute:
+        ...
+
+    def guide_visual_turn(
+        self,
+        *,
+        scene_id: str,
+        turn: VisualTurn,
+        observation: Any,
+        lookup: Callable[..., Any],
+    ) -> dict[str, Any] | None:
+        ...
+
+
 @dataclass
 class PackContext:
     """平台交给业务包的上下文（只读语义；业务不得绕过它直接读环境变量）。"""
@@ -92,6 +341,7 @@ class BusinessPack(Protocol):
     * ``reduce(state, message, result) -> dict``
     * ``route(message) -> str | None``
     * ``health() -> dict``
+    * optional typed visual dialog: ``select_visual_route`` / ``guide_visual_turn``
     """
 
     pack_id: str
@@ -135,11 +385,23 @@ def call_hook(pack: Any, name: str, *args: Any, default: Any = None) -> Any:
 
 
 __all__ = [
+    "MAX_OBSERVATION_ENUM_VALUE_LENGTH",
+    "MAX_OBSERVATION_ENUM_VALUES",
+    "MAX_OBSERVATION_FIELDS",
+    "MAX_OBSERVATION_FIELD_NAME_LENGTH",
+    "MAX_OBSERVATION_FOCUS_LENGTH",
+    "MAX_OBSERVATION_SCHEMA_LENGTH",
     "OPTIONAL_HOOKS",
+    "VISUAL_ROUTE_KINDS",
+    "VISUAL_SCENE_ID_PATTERN",
     "BusinessPack",
     "NullPack",
+    "ObservationProfile",
     "PackContext",
     "ToolSpec",
+    "VisualPack",
+    "VisualRoute",
+    "VisualTurn",
     "call_hook",
     "get_hook",
 ]

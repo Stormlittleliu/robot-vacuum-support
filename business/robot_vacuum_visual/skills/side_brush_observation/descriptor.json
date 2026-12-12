@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "id": "side_brush_observation",
+  "description": "Observe the robot-vacuum side-brush hub for visible wound hair or thread and report unclear when it is covered or cropped.",
+  "revision": 1,
+  "inputs": {
+    "visibility": {
+      "values": ["clear", "unclear"],
+      "fallback": "unclear"
+    },
+    "part": {
+      "values": ["side_brush", "other", "unknown"],
+      "fallback": "unknown"
+    },
+    "condition": {
+      "values": ["obstructed", "clear", "unknown"],
+      "fallback": "unknown"
+    }
+  }
+}

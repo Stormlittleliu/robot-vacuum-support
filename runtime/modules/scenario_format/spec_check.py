@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Callable, Iterable
 
-from core.agent.policy_meta import policy_names
+from modules.runtime.policy_meta import policy_names
 from core.prompts.blocks import PromptBook, validate_book
 from modules.scenario_format.edges import END, START, edge_pair, split_edge
 from modules.scenario_format.modes import VALID_SCENE_MODES

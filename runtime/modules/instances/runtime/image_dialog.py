@@ -25,6 +25,8 @@ import warnings
 from typing import Any, Callable, Mapping, Sequence
 from urllib.parse import quote
 
+from modules.business.protocol import ObservationProfile, VisualRoute, VisualTurn
+
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 MAX_IMAGE_PIXELS = 20_000_000
 ALLOWED_MIME_TYPES = frozenset({"image/png", "image/jpeg", "image/webp"})
@@ -41,6 +43,7 @@ MAX_CITATION_QUOTE_CHARS = 300
 _SHA256_RE = re.compile(r"[0-9a-f]{64}")
 
 VISION_ENABLED_ENV = "AH_VISION_ENABLED"
+ATTACHMENT_DSN_ENV = "RVS_ATTACHMENT_DSN"
 KNOWLEDGE_DSN_ENV = "RVS_KNOWLEDGE_DSN"
 VISION_FOCUS = (
     "side brush assembly of a robot vacuum, distinguish the hub and hair or "
@@ -86,19 +89,8 @@ def guide_hook(pack: Any) -> Callable[..., Any] | None:
     return hook if callable(hook) else None
 
 
-def open_knowledge_store(dsn: str | None = None) -> Any:
-    """Construct a knowledge-store handle without touching the database.
-
-    ``KnowledgeStore(dsn)`` is side-effect free; the first real query opens its
-    own connection.  The DSN is never echoed in an exception message.
-    """
-    value = str(dsn if dsn is not None else os.getenv(KNOWLEDGE_DSN_ENV, "") or "").strip()
-    if not value:
-        raise ImageDialogError(
-            503,
-            "knowledge_not_configured",
-            "知识库未配置（需要 RVS_KNOWLEDGE_DSN）",
-        )
+def _construct_knowledge_store(value: str) -> Any:
+    """Import the existing store lazily and return one side-effect-free handle."""
     try:
         try:
             from modules.knowledge.store import KnowledgeStore
@@ -113,6 +105,45 @@ def open_knowledge_store(dsn: str | None = None) -> Any:
     return KnowledgeStore(value)
 
 
+def open_knowledge_store(dsn: str | None = None) -> Any:
+    """Construct a knowledge-store handle without touching the database.
+
+    ``KnowledgeStore(dsn)`` is side-effect free; the first real query opens its
+    own connection.  The DSN is never echoed in an exception message.
+    """
+    value = str(dsn if dsn is not None else os.getenv(KNOWLEDGE_DSN_ENV, "") or "").strip()
+    if not value:
+        raise ImageDialogError(
+            503,
+            "knowledge_not_configured",
+            "知识库未配置（需要 RVS_KNOWLEDGE_DSN）",
+        )
+    return _construct_knowledge_store(value)
+
+
+def open_attachment_store(dsn: str | None = None) -> Any:
+    """Open the attachment store through the existing knowledge schema.
+
+    ``RVS_ATTACHMENT_DSN`` is preferred when set, then the legacy
+    ``RVS_KNOWLEDGE_DSN`` is used unchanged.  This is a separate entry point, so
+    its not-configured code does not alter the legacy ``open_knowledge_store``
+    contract.  No new service or database schema is introduced.
+    """
+    if dsn is not None:
+        value = str(dsn).strip()
+    else:
+        value = str(os.getenv(ATTACHMENT_DSN_ENV, "") or "").strip()
+        if not value:
+            value = str(os.getenv(KNOWLEDGE_DSN_ENV, "") or "").strip()
+    if not value:
+        raise ImageDialogError(
+            503,
+            "attachment_store_not_configured",
+            "图片存储未配置（需要 RVS_ATTACHMENT_DSN 或 RVS_KNOWLEDGE_DSN）",
+        )
+    return _construct_knowledge_store(value)
+
+
 def observe_image(data: bytes, mime_type: str, *, focus: str) -> dict:
     """Call the real vision adapter; kept as a seam for component tests."""
     try:
@@ -124,6 +155,18 @@ def observe_image(data: bytes, mime_type: str, *, focus: str) -> dict:
             "视觉服务暂时不可用，请稍后重试。",
         ) from exc
     return observe(data, mime_type, focus=focus)
+
+
+def observe_profile(
+    data: bytes,
+    mime_type: str,
+    *,
+    profile: ObservationProfile,
+) -> dict[str, str]:
+    """Call the pack-profile vision adapter; kept as a seam for tests."""
+    from core.llm.vision import observe_profile as observe
+
+    return observe(data, mime_type, profile=profile)
 
 
 def answer_generic_image(data: bytes, mime_type: str, *, prompt: str) -> str:
@@ -530,6 +573,41 @@ def select_scene(
     }
 
 
+def typed_scene_hook(pack: Any) -> Callable[..., Any] | None:
+    """Return the pack's optional typed route selector, if any."""
+    hook = getattr(pack, "select_visual_route", None)
+    return hook if callable(hook) else None
+
+
+def select_typed_scene(
+    *,
+    pack: Any,
+    turn: VisualTurn,
+) -> VisualRoute | None:
+    """Select and validate the pack's typed route before any observer call.
+
+    ``None`` means the pack has no typed selector, so the caller keeps the
+    legacy scene contract.  Anything other than a shared :class:`VisualRoute`
+    is a pack contract error, never a route the platform tries to interpret.
+    """
+    hook = typed_scene_hook(pack)
+    if hook is None:
+        return None
+    try:
+        route = hook(turn)
+    except ImageDialogError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - business routing boundary
+        raise ImageDialogError(
+            502,
+            "image_guide_failed",
+            "图片引导暂时不可用，请稍后重试",
+        ) from exc
+    if not isinstance(route, VisualRoute):
+        raise ImageDialogError(502, "image_guide_invalid", "图片引导返回了无效结果")
+    return route
+
+
 def run_generic_image_turn(
     *,
     records: Sequence[Mapping[str, Any]],
@@ -577,6 +655,63 @@ def generic_attachment_request_payload() -> dict[str, Any]:
     }
 
 
+def _first_image_payload(
+    records: Sequence[Mapping[str, Any]],
+) -> tuple[bytes, str] | None:
+    """Validate and return the single already-loaded image, if any."""
+    if not records:
+        return None
+    record = records[0]
+    data = record.get("data")
+    mime_type = str(record.get("mime_type") or "").strip().lower()
+    if not isinstance(data, (bytes, bytearray, memoryview)) or not bytes(data):
+        raise ImageDialogError(422, "invalid_image", "图片内容无效")
+    if mime_type not in ALLOWED_MIME_TYPES:
+        raise ImageDialogError(415, "unsupported_image_type", "只支持 PNG、JPEG 或 WebP 图片")
+    return bytes(data), mime_type
+
+
+def _validated_guide_result(result: Any) -> dict[str, Any] | None:
+    """Normalize a pack guide result to the safe, bounded public payload."""
+    if result is None:
+        return None
+    if not isinstance(result, Mapping):
+        raise ImageDialogError(502, "image_guide_invalid", "图片引导返回了无效结果")
+    answer = result.get("answer")
+    action = result.get("action")
+    if not isinstance(answer, str) or not answer.strip():
+        raise ImageDialogError(502, "image_guide_invalid", "图片引导返回了无效结果")
+    if not isinstance(action, str) or not action.strip():
+        raise ImageDialogError(502, "image_guide_invalid", "图片引导返回了无效结果")
+    payload: dict[str, Any] = {
+        "answer": answer.strip(),
+        "action": action.strip(),
+    }
+    if result.get("media_id") not in (None, ""):
+        payload["media_id"] = str(result.get("media_id")).strip()
+    if result.get("source_url") not in (None, ""):
+        source_url = _safe_http_url(result.get("source_url"))
+        if source_url is None:
+            raise ImageDialogError(502, "image_guide_invalid", "图片引导返回了无效结果")
+        payload["source_url"] = source_url
+    if result.get("source_page") not in (None, ""):
+        source_page = _safe_source_page(result.get("source_page"))
+        if source_page is None:
+            raise ImageDialogError(502, "image_guide_invalid", "图片引导返回了无效结果")
+        payload["source_page"] = source_page
+
+    # Optional structured evidence.  Only the normalized citation shape and a
+    # bare digest may cross this boundary; local paths or arbitrary bridge
+    # fields are dropped by construction.
+    if result.get("citations") is not None:
+        citations = _safe_citations(result.get("citations"))
+        if citations:
+            payload["citations"] = citations
+    if result.get("source_sha256") not in (None, ""):
+        payload["source_sha256"] = _safe_source_sha256(result.get("source_sha256"))
+    return payload
+
+
 def run_visual_turn(
     *,
     pack: Any,
@@ -600,18 +735,13 @@ def run_visual_turn(
             "image_guide_unavailable",
             "当前业务包不支持图片引导",
         )
+    image = _first_image_payload(records)
     observation = None
-    if records:
-        record = records[0]
-        data = record.get("data")
-        mime_type = str(record.get("mime_type") or "").strip().lower()
-        if not isinstance(data, (bytes, bytearray, memoryview)) or not bytes(data):
-            raise ImageDialogError(422, "invalid_image", "图片内容无效")
-        if mime_type not in ALLOWED_MIME_TYPES:
-            raise ImageDialogError(415, "unsupported_image_type", "只支持 PNG、JPEG 或 WebP 图片")
+    if image is not None:
+        data, mime_type = image
         call_observer = observer or observe_image
         try:
-            observation = call_observer(bytes(data), mime_type, focus=VISION_FOCUS)
+            observation = call_observer(data, mime_type, focus=VISION_FOCUS)
         except ImageDialogError:
             raise
         except Exception as exc:  # noqa: BLE001 - provider/transport boundary
@@ -652,43 +782,85 @@ def run_visual_turn(
             "image_guide_failed",
             "图片引导暂时不可用，请稍后重试",
         ) from exc
-    if result is None:
-        return None
-    if not isinstance(result, Mapping):
-        raise ImageDialogError(502, "image_guide_invalid", "图片引导返回了无效结果")
-    answer = result.get("answer")
-    action = result.get("action")
-    if not isinstance(answer, str) or not answer.strip():
-        raise ImageDialogError(502, "image_guide_invalid", "图片引导返回了无效结果")
-    if not isinstance(action, str) or not action.strip():
-        raise ImageDialogError(502, "image_guide_invalid", "图片引导返回了无效结果")
-    payload: dict[str, Any] = {
-        "answer": answer.strip(),
-        "action": action.strip(),
-    }
-    if result.get("media_id") not in (None, ""):
-        payload["media_id"] = str(result.get("media_id")).strip()
-    if result.get("source_url") not in (None, ""):
-        source_url = _safe_http_url(result.get("source_url"))
-        if source_url is None:
-            raise ImageDialogError(502, "image_guide_invalid", "图片引导返回了无效结果")
-        payload["source_url"] = source_url
-    if result.get("source_page") not in (None, ""):
-        source_page = _safe_source_page(result.get("source_page"))
-        if source_page is None:
-            raise ImageDialogError(502, "image_guide_invalid", "图片引导返回了无效结果")
-        payload["source_page"] = source_page
+    return _validated_guide_result(result)
 
-    # Optional structured evidence.  Only the normalized citation shape and a
-    # bare digest may cross this boundary; local paths or arbitrary bridge
-    # fields are dropped by construction.
-    if result.get("citations") is not None:
-        citations = _safe_citations(result.get("citations"))
-        if citations:
-            payload["citations"] = citations
-    if result.get("source_sha256") not in (None, ""):
-        payload["source_sha256"] = _safe_source_sha256(result.get("source_sha256"))
-    return payload
+
+def run_typed_visual_turn(
+    *,
+    pack: Any,
+    turn: VisualTurn,
+    route: VisualRoute,
+    records: Sequence[Mapping[str, Any]],
+    lookup: Callable[[str, str], Any] | None = None,
+    observer: Callable[..., Any] | None = None,
+) -> dict[str, Any] | None:
+    """Run one already-selected guided scene without reclassifying the turn.
+
+    The route's opaque ``scene_id`` and the exact same ``turn`` object are
+    passed back to the pack's typed guide hook.  An image is observed only when
+    a record and a pack-declared observation profile both exist; a generic or
+    request-image route never reaches the specialist hook.  The final payload
+    is normalized by the same validator used by :func:`run_visual_turn`.
+    """
+    if not isinstance(route, VisualRoute):
+        raise ImageDialogError(502, "image_guide_invalid", "图片引导返回了无效结果")
+    if route.kind != "guided":
+        raise ImageDialogError(502, "image_guide_invalid", "图片引导返回了无效结果")
+    profile = route.observation_profile
+    if profile is not None and not isinstance(profile, ObservationProfile):
+        raise ImageDialogError(502, "image_guide_invalid", "图片引导返回了无效结果")
+    hook = getattr(pack, "guide_visual_turn", None)
+    if not callable(hook):
+        raise ImageDialogError(
+            503,
+            "image_guide_unavailable",
+            "当前业务包不支持图片引导",
+        )
+
+    image = _first_image_payload(records)
+    observation = None
+    if image is not None and profile is not None:
+        data, mime_type = image
+        call_observer = observer or observe_profile
+        try:
+            observation = call_observer(data, mime_type, profile=profile)
+        except ImageDialogError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - provider/transport boundary
+            raise ImageDialogError(
+                503,
+                "vision_unavailable",
+                VISION_UNAVAILABLE_MESSAGE,
+            ) from exc
+        if not isinstance(observation, Mapping) or not observation:
+            raise ImageDialogError(
+                502,
+                "vision_invalid",
+                "视觉服务返回了无效结果",
+            )
+
+    if lookup is None:
+        raise ImageDialogError(
+            503,
+            "knowledge_unavailable",
+            "知识库未配置，无法读取操作步骤",
+        )
+    try:
+        result = hook(
+            scene_id=route.scene_id,
+            turn=turn,
+            observation=observation,
+            lookup=lookup,
+        )
+    except ImageDialogError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - business hook failure
+        raise ImageDialogError(
+            502,
+            "image_guide_failed",
+            "图片引导暂时不可用，请稍后重试",
+        ) from exc
+    return _validated_guide_result(result)
 
 
 def assistant_media_descriptors(
@@ -734,6 +906,7 @@ def assistant_media_descriptors(
 
 __all__ = [
     "ALLOWED_MIME_TYPES",
+    "ATTACHMENT_DSN_ENV",
     "GENERIC_IMAGE_ACTION",
     "GENERIC_IMAGE_DEFAULT_PROMPT",
     "GENERIC_IMAGE_UPLOAD_ACTION",
@@ -755,13 +928,18 @@ __all__ = [
     "new_image_id",
     "normalize_image",
     "observe_image",
+    "observe_profile",
+    "open_attachment_store",
     "open_knowledge_store",
     "procedure_lookup",
     "put_session_image",
     "run_generic_image_turn",
+    "run_typed_visual_turn",
     "run_visual_turn",
     "scene_hook",
     "select_scene",
+    "select_typed_scene",
     "session_image_descriptor",
+    "typed_scene_hook",
     "vision_enabled",
 ]

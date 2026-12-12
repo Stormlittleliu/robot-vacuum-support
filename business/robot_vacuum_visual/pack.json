@@ -11,7 +11,9 @@
   "entrypoint": "plugin:RobotVacuumVisualPack",
   "tools": [],
   "assets": {},
-  "prompts": {},
+  "prompts": {
+    "pack": "prompts/pack.md"
+  },
   "eval": {},
   "ui": {
     "title": "扫地机器人视觉助手",
@@ -38,6 +40,7 @@
   },
   "capabilities": {
     "tools": false,
-    "rag": false
+    "rag": false,
+    "visual_dialog": true
   }
 }

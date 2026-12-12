@@ -28,11 +28,11 @@
 | 会话恢复 | 重启 8902 后 3/3 会话仍可读；转人工摘要 sha256 与重启前一致，GET/POST 同文 |
 | 交接摘要 | 回充会话为 `structured_case`（2237 字符）；PDF 会话为 `transcript_only`（1377 字符）；均标注仅本地整理、未自动发送 |
 
-截图由隐藏 headless Chrome 生成，未打开可见窗口：[产品界面截图](images/demo-8902-headless-20261117.png)（页面显示本轮选购会话与来源）。截图只证明页面可加载和回答可展示；本轮**没有**重复做产品 UI 的复制/下载点击链路，也没有做操作系统剪贴板审计。
+截图由隐藏 headless Chrome 生成，未打开可见窗口：[产品界面截图](../../docs/images/demo-8902-headless-20261117.png)（页面显示本轮选购会话与来源）。截图只证明页面可加载和回答可展示；本轮**没有**重复做产品 UI 的复制/下载点击链路，也没有做操作系统剪贴板审计。
 
 ## C. 面试案例
 
-[docs/interview-demo.md](interview-demo.md) 已整理为两段各约 2 分钟的故事：
+[docs/interview-demo.md](../../docs/interview-demo.md) 已整理为两段各约 2 分钟的故事：
 
 1. 语义层 `failed` 被旧状态层写成 `unknown`：归因到 state/execution 的 regex 重算，不是模型编造，也不声称 prompt 因果提升。
 2. PDF 有 Q50 原文却漏召回：归因到编号条目切片只对 txt 生效、页级 8 块稀释 top-4；修复在 RAG ingestion/coverage，不是 prompt。
@@ -41,7 +41,7 @@
 
 ## D. README
 
-[README.md](../README.md) 已改为 GitHub 访客入口：移除开头冗余历史状态，补实际构建/启动步骤、Demo/案例链接、Mermaid 架构图和已知局限；保留本地资产恢复、配置、编辑重建和测试说明。明确标注 `manage_product.py` 只适用于本机固定 8902 配置，不是克隆入口。
+[README.md](../../README.md) 已改为 GitHub 访客入口：移除开头冗余历史状态，补实际构建/启动步骤、Demo/案例链接、Mermaid 架构图和已知局限；保留本地资产恢复、配置、编辑重建和测试说明。明确标注 `manage_product.py` 只适用于本机固定 8902 配置，不是克隆入口。
 
 ## 运行的必要检查
 
